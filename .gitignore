@@ -160,6 +160,7 @@ vite.config.ts.timestamp-*
 .theos/
 .theos-cache/
 obj/
+dist/
 packages/
 *.ipa
 *.deb

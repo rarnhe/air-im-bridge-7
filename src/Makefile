@@ -27,5 +27,5 @@ all package stage:
 	@bash "$(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../scripts/build.sh)"
 
 clean:
-	@rm -rf /tmp/imagent-build "$(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../packages)"
+	@rm -rf /tmp/imagent-build "$(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../dist)"
 endif

@@ -7,9 +7,10 @@ import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
-const PACKAGES_DIR = path.join(REPO_ROOT, 'packages');
-const IPA_PATH = path.join(PACKAGES_DIR, 'ImagentBridge.ipa');
-const DEB_PATH = path.join(PACKAGES_DIR, 'com.local.imagentbridge_1.0.0_iphoneos-arm.deb');
+const DIST_DIR = path.join(REPO_ROOT, 'dist');
+const IPA_PATH = path.join(DIST_DIR, 'ImagentBridge.ipa');
+const DEB_PATH = path.join(DIST_DIR, 'com.local.imagentbridge_1.0.0_iphoneos-arm.deb');
+const INSTALL_SCRIPT_PATH = path.join(DIST_DIR, 'install-ipa-deb.ts');
 
 const MH_MAGIC_64 = 0xfeedfacf;
 const CPU_TYPE_ARM64 = 0x0100000c;
@@ -566,9 +567,23 @@ function verifyFlatWorkspace(): void {
   console.log('  [OK] Workspace src/ remains strictly flat (zero mindepth-2 directories).');
 }
 
+function verifyDistInstaller(): void {
+  assert.ok(fs.existsSync(DIST_DIR) && fs.statSync(DIST_DIR).isDirectory(), `Missing dist directory: ${DIST_DIR}`);
+  const subdirs = fs.readdirSync(DIST_DIR, { withFileTypes: true }).filter((d) => d.isDirectory());
+  assert.equal(subdirs.length, 0, `dist/ must be flat with zero subdirectories, found: ${subdirs.map((d) => d.name).join(', ')}`);
+
+  assert.ok(fs.existsSync(INSTALL_SCRIPT_PATH) && fs.statSync(INSTALL_SCRIPT_PATH).isFile(), `Missing USB installer at ${INSTALL_SCRIPT_PATH}`);
+  const installerText = fs.readFileSync(INSTALL_SCRIPT_PATH, 'utf8');
+  assert.ok(installerText.includes('com.local.messagebulletindaemon'), 'install-ipa-deb.ts must check com.local.messagebulletindaemon');
+  assert.ok(!installerText.includes('com.local.imagentbridgedaemon'), 'install-ipa-deb.ts must not contain typo com.local.imagentbridgedaemon');
+  assert.ok(installerText.includes('export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'), 'install-ipa-deb.ts must set explicit PATH for launchctl/dpkg');
+  console.log('  [OK] dist/ flat layout and install-ipa-deb.ts verified.');
+}
+
 function main(): void {
   verifyIpa();
   verifyDeb();
+  verifyDistInstaller();
   verifyFlatWorkspace();
   console.log('[PASS] Track 2 IPA + DEB binary and layout verification succeeded.');
 }

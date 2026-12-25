@@ -13,4 +13,4 @@ verify: test build
 
 clean:
 	@$(MAKE) -C tests clean
-	@rm -rf /tmp/imagent-build.* packages
+	@rm -rf /tmp/imagent-build.* dist

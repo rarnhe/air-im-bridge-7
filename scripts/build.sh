@@ -157,7 +157,7 @@ for req_cmd in make zip dpkg-deb; do
     fi
 done
 
-OUT_DIR="${OUT_DIR:-${REPO_ROOT}/packages}"
+OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist}"
 BUILD_ROOT="$(mktemp -d /tmp/imagent-build.XXXXXX)"
 trap 'rm -rf "${BUILD_ROOT}"' EXIT
 
@@ -289,3 +289,6 @@ else
     dpkg-deb -Zgzip -b "${DEB_WORK}" "${DEB_PATH}" >/dev/null
 fi
 echo "==> Built DEB: ${DEB_PATH}"
+
+cp -f "${REPO_ROOT}/scripts/install-ipa-deb.ts" "${OUT_DIR}/install-ipa-deb.ts"
+echo "==> Copied USB installer: ${OUT_DIR}/install-ipa-deb.ts"

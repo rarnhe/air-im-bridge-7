@@ -10,7 +10,7 @@
 
 ## 目录结构
 
-源码目录 `src/` 保持严格扁平结构（仅包含一层功能子目录），所有工具链与校验脚本均采用原生 TypeScript（Node.js `>= 22.18.0` 零外部依赖直接运行），构建时在 `/tmp/imagent-build.*` 沙盒完成，不污染工作区：
+源码目录 `src/` 保持严格扁平结构（仅包含一层功能子目录），所有工具链与校验脚本均采用原生 TypeScript（Node.js `>= 22.18.0` 零外部依赖直接运行），构建时在 `/tmp/imagent-build.*` 沙盒完成，产物统一输出至 `dist/`，不污染工作区：
 
 ```text
 .
@@ -19,8 +19,9 @@
 ├── Makefile                                    # Linux/macOS/WSL 快捷构建与测试入口
 ├── scripts/
 │   ├── build-ios7.ts                           # Windows 11 + WSL2 / Linux / macOS 统一自举编译入口
-│   ├── build.sh                                # 沙盒外置 Theos 编译并打包 .ipa 与 .deb
-│   └── verify-packages.ts                      # Track 2 产物校验（纯 Node ZIP 解析、arm64 Mach-O、minOS 7.0、plist、图标、DEB）
+│   ├── build.sh                                # 沙盒外置 Theos 编译并输出到 dist/
+│   ├── verify-packages.ts                      # Track 2 产物校验（纯 Node ZIP 解析、arm64 Mach-O、minOS 7.0、plist、图标、DEB、install-ipa-deb.ts）
+│   └── install-ipa-deb.ts                      # USB (iproxy + ideviceinstaller) / 局域网 SSH 一键安装脚本
 ├── tests/
 │   ├── Makefile                                # C 核心单测与规范校验 Makefile
 │   ├── run-tests.ts                            # 跨平台测试入口（Windows 宿主机 + WSL2 / Unix）
@@ -47,7 +48,7 @@
 
 ### 1. Windows 11 开发主机（推荐）
 
-本仓库的所有构建、测试与包校验脚本均只依赖 Node.js 内置模块，在 Windows 11 上无需 `npm install` 即可直接执行。
+本仓库的所有构建、测试、校验与安装脚本均只依赖 Node.js 内置模块，在 Windows 11 上无需 `npm install` 即可直接执行。
 
 1. **安装 Node.js `>= 22.18.0`**（推荐 Node.js 24 LTS，原生支持直接运行 `.ts` 文件）：
    ```powershell
@@ -104,19 +105,20 @@
 | :--- | :--- | :--- |
 | `npm test` | `make test` | **Track 1**：在 Windows 11 上先于宿主机原生运行 `tests/test_repo_conventions.ts`，随后自动探测 WSL2 编译运行全部 C 核心单测（`test_message_core`、`test_banner_core`、`test_daemon_core`）；在 Linux/macOS 上直接执行 `make -C tests test`（支持 `CC=clang`）。 |
 | `npm run test:conventions` | — | 仅在当前宿主机运行规范、扁平目录、`Info.plist` 与 10 张双态 PNG 图标校验（也可执行 `node tests/run-tests.ts --conventions-only`，无需 WSL）。 |
-| `npm run build:ios7`（或 `npm run build`） | `make build` | **Track 2**：通过 `node scripts/build-ios7.ts` 自举检测并调用沙盒外置构建（`/tmp/imagent-build.*`，`TARGET=iphone:clang:11.4:7.0`，`ARCHS=arm64`），同时生成 `packages/ImagentBridge.ipa` 与 `packages/com.local.imagentbridge_1.0.0_iphoneos-arm.deb`，不污染 `src/`。 |
-| `npm run verify:packages` | — | 运行 `node scripts/verify-packages.ts`，纯 Node 解析 IPA ZIP 并校验 DEB（Windows 下自动通过 WSL `dpkg-deb`），验证 5 个 `arm64` Mach-O 二进制与 `minOS=7.0`、`Info.plist`、10 张双态图标尺寸、DEB `DEBIAN/{control,postinst,prerm}` 权限与 `src/` 扁平无污染状态。 |
+| `npm run build:ios7`（或 `npm run build`） | `make build` | **Track 2**：通过 `node scripts/build-ios7.ts` 自举检测并调用沙盒外置构建（`/tmp/imagent-build.*`，`TARGET=iphone:clang:11.4:7.0`，`ARCHS=arm64`），生成 `dist/ImagentBridge.ipa`、`dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb` 并拷贝 `dist/install-ipa-deb.ts`，不污染 `src/`。 |
+| `npm run verify:packages` | — | 运行 `node scripts/verify-packages.ts`，纯 Node 解析 `dist/ImagentBridge.ipa` 并校验 `dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb`（Windows 下自动通过 WSL `dpkg-deb`），验证 5 个 `arm64` Mach-O 二进制与 `minOS=7.0`、`Info.plist`、10 张双态图标尺寸、DEB `DEBIAN/{control,postinst,prerm}` 权限、`dist/install-ipa-deb.ts` 以及 `src/` 扁平无污染状态。 |
 | `npm run verify` | `make verify` | 一键顺序执行 Track 1 测试 + Track 2 编译打包 + `verify-packages.ts` 全量校验。 |
-| `npm run clean` | `make clean` | 清理 `packages/` 与测试临时目录。 |
+| `npm run install:ios7` | — | 运行 `node scripts/install-ipa-deb.ts`，通过 USB（`ideviceinstaller` + `iproxy`）或局域网 SSH 一键将 `dist/` 中的 IPA 与 DEB 安装到真机并验证守护进程已加载。 |
+| `npm run clean` | `make clean` | 清理 `dist/` 与测试临时目录。 |
 
-### 构建产物
+### 构建产物（`dist/`）
 
-执行 `npm run build:ios7` 或 `npm run verify` 后，在 `packages/` 目录下生成两个目标包：
+执行 `npm run build:ios7` 或 `npm run verify` 后，在 `dist/` 目录下扁平生成 3 个文件：
 
-1. `packages/ImagentBridge.ipa`
+1. `dist/ImagentBridge.ipa`
    - Bundle ID：`com.local.imagentbridge`（桌面显示名：`信息激活`，`MinimumOSVersion=7.0`，`UIApplicationExitsOnSuspend=true`）
    - 内含 `Payload/ImagentBridge.app/ImagentBridge`（`arm64` 可执行文件）、`Info.plist` 及 10 张双态图标 PNG。
-2. `packages/com.local.imagentbridge_1.0.0_iphoneos-arm.deb`
+2. `dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb`
    - 包名：`com.local.imagentbridge`（版本 `1.0.0`，架构 `iphoneos-arm`，依赖 `mobilesubstrate`）
    - 安装内容：
      - `/Library/MobileSubstrate/DynamicLibraries/ImagentMessage.{dylib,plist}`
@@ -124,6 +126,8 @@
      - `/System/Library/BulletinBoardPlugins/MessageBulletin.bundle/{MessageBulletin,Info.plist}`
      - `/usr/local/bin/message_bulletin_daemon`
      - `/Library/LaunchDaemons/com.local.messagebulletindaemon.plist`
+3. `dist/install-ipa-deb.ts`
+   - 与安装包同目录分发的零依赖一键安装脚本，下载 CI Artifact 解压后可直接运行 `node install-ipa-deb.ts`。
 
 ### 通过 GitHub Actions 双轨 CI 自动构建与下载
 
@@ -131,48 +135,74 @@
 
 - **Track 1: Unit & Architecture Tests (Ubuntu)**：执行目录与隔离检查、GCC / Clang 双编译器单测、ASan + UBSan 内存检查、`node tests/test_repo_conventions.ts` 以及 TypeScript 类型检查；
 - **Track 1: Windows 11 Host Tooling & Typecheck (Windows)**：在 `windows-latest` 上验证 `node tests/run-tests.ts --conventions-only`、`node tests/test_repo_conventions.ts` 与 TypeScript 类型检查；
-- **Track 2: iOS 7 arm64 Theos IPA + DEB Build (Ubuntu)**：自动缓存并装配 Theos + `iOSToolchain-x86_64` + `iPhoneOS11.4.sdk`，运行 `node scripts/build-ios7.ts`、`node scripts/verify-packages.ts` 与 `otool -hv`，并上传 Workflow Artifact **`imagent-bridge-ios7-arm64-packages`**（内含 `ImagentBridge.ipa` 与 `com.local.imagentbridge_1.0.0_iphoneos-arm.deb`），可直接从 Actions 页面下载安装。
+- **Track 2: iOS 7 arm64 Theos IPA + DEB Build (Ubuntu)**：自动缓存并装配 Theos + `iOSToolchain-x86_64` + `iPhoneOS11.4.sdk`，运行 `node scripts/build-ios7.ts`、`node scripts/verify-packages.ts` 与 `otool -hv`，并上传 Workflow Artifact **`imagent-bridge-ios7-arm64-packages`**（内含 `ImagentBridge.ipa`、`com.local.imagentbridge_1.0.0_iphoneos-arm.deb` 与 `install-ipa-deb.ts`，解压后位于同一目录），可直接从 Actions 页面下载安装。
 
 ---
 
 ## 真机安装与使用方法（已越狱 iOS 7 iPad Air）
 
-> 前置条件：设备为已越狱的 iOS 7.x `arm64` 设备（如 iPad Air），已安装 **Cydia Substrate（MobileSubstrate）**；安装未签名 IPA 时需安装 **AppSync Unified**。
+> 前置条件：设备为已越狱的 iOS 7.x `arm64` 设备（如 iPad Air），已安装 **Cydia Substrate（MobileSubstrate）** 与 **OpenSSH**；安装未签名 IPA 时需安装 **AppSync Unified**。
 
-### 1. 安装 DEB 插件包
+### 方式一：一键脚本安装（推荐，支持 USB 与局域网 SSH）
 
-将 `packages/com.local.imagentbridge_1.0.0_iphoneos-arm.deb` 拷贝到设备（例如在 Windows PowerShell 或 Linux/macOS 终端通过 `scp` 传至 `/tmp/`）：
+`install-ipa-deb.ts` 自动按顺序查找同目录（适合直接运行 `dist/install-ipa-deb.ts` 或 CI 下载包）或 `../dist/`（适合运行 `npm run install:ios7`），并自动完成：
+- 调用 `ideviceinstaller` 通过 USB 安装 `ImagentBridge.ipa`（若未安装 `ideviceinstaller` 会跳过并提示手动安装）；
+- 当目标为 `127.0.0.1` 时自动拉起 `iproxy` 建立 USB SSH 隧道（默认端口 `2222 -> 22`），通过 `scp` 上传 DEB 后在设备端执行 `export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i ...` 并校验 `launchctl list | grep -F com.local.messagebulletindaemon`。
 
-```bash
-scp packages/com.local.imagentbridge_1.0.0_iphoneos-arm.deb root@<iPad_IP>:/tmp/
+```powershell
+# 1. 在仓库根目录执行（默认通过 USB iproxy 127.0.0.1:2222）
+npm run install:ios7
+
+# 2. 在仓库根目录直接运行 dist/ 内的脚本
+node dist\install-ipa-deb.ts
+
+# 3. 解压 CI Artifact 后，在解压目录内直接运行
+node install-ipa-deb.ts
+
+# 4. 通过局域网 Wi-Fi SSH 安装（默认端口 22）
+node dist\install-ipa-deb.ts --host 192.168.1.50
+
+# 5. 仅重装 DEB 或仅重装 IPA
+node dist\install-ipa-deb.ts --skip-ipa --host 192.168.1.50
+node dist\install-ipa-deb.ts --skip-deb
 ```
 
-SSH 登录设备后执行安装并重启 SpringBoard 与 `imagent`：
+常用参数与环境变量（运行 `node dist/install-ipa-deb.ts --help` 查看完整帮助）：
+- `--host <ip>` / `IOS_SSH_HOST`：SSH 主机地址（默认 `127.0.0.1` 走 USB `iproxy`）
+- `--port <port>` / `IOS_SSH_PORT`：SSH 端口（本机回环默认 `2222`，局域网 IP 默认 `22`）
+- `--user <user>` / `IOS_SSH_USER`：SSH 用户名（默认 `root`）
+- `--udid <udid>` / `IOS_UDID`：指定 USB 设备 UDID（多设备时使用）
+- `--skip-ipa` / `--skip-deb`：跳过 IPA 或 DEB 安装
+
+### 方式二：手动安装
+
+#### 1. 手动安装 DEB 插件包
+
+将 `dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb` 拷贝到设备并安装：
 
 ```bash
-ssh root@<iPad_IP>
-dpkg -i /tmp/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
-killall -9 SpringBoard imagent
+scp dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb root@<iPad_IP>:/tmp/
+ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i /tmp/com.local.imagentbridge_1.0.0_iphoneos-arm.deb && launchctl list | grep -F com.local.messagebulletindaemon'
 ```
 
-- `postinst` 脚本会自动创建 `/var/mobile/MessageBridge` 目录、修正权限，并通过 `launchctl` 加载 `/Library/LaunchDaemons/com.local.messagebulletindaemon.plist`（服务标签 `com.local.messagebulletindaemon`，开机自启并保活）。
+- `postinst` 脚本会自动初始化 `/var/mobile/MessageBridge/.state`、修正 `root:wheel` / `mobile:mobile` 属主与权限、通过 `launchctl load -w` 加载 `/Library/LaunchDaemons/com.local.messagebulletindaemon.plist`（服务标签 `com.local.messagebulletindaemon`，开机自启并保活），并自动重载 `imagent`、`MobileSMS` 与 `SpringBoard`。
 - 如需卸载，执行：
   ```bash
   dpkg -r com.local.imagentbridge
-  killall -9 SpringBoard imagent
+  killall -9 SpringBoard imagent MobileSMS
   ```
 
-### 2. 安装无界面 IPA 触发器
+#### 2. 手动安装无界面 IPA 触发器
 
-任选以下方式之一安装 `packages/ImagentBridge.ipa`：
+任选以下方式之一安装 `dist/ImagentBridge.ipa`：
 
-- **AppSync Unified + Filza / 爱思助手**：在 Windows 11 上通过爱思助手导入安装，或将 `ImagentBridge.ipa` 传至设备后使用 Filza 直接点击安装。
+- **AppSync Unified + 爱思助手 / Filza**：在 Windows 11 上通过爱思助手导入安装，或将 `ImagentBridge.ipa` 传至设备后使用 Filza 直接点击安装。
 - **`ideviceinstaller`**：
   ```bash
-  ideviceinstaller -i packages/ImagentBridge.ipa
+  ideviceinstaller -i dist/ImagentBridge.ipa
   ```
 
-### 3. 触发与日常使用
+### 触发与日常使用
 
 1. **初始状态**：桌面显示名为「信息激活」的应用图标，样式为**剪影小人持锤凿敲击绿色信息气泡**（iOS 7 圆角矩形）。
 2. **点击触发激活**：

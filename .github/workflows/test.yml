@@ -142,16 +142,18 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/verify-packages.ts
+          echo "=== dist/ Contents ==="
+          ls -lh dist/
           echo "=== IPA Contents ==="
-          unzip -l packages/ImagentBridge.ipa
+          unzip -l dist/ImagentBridge.ipa
           echo "=== DEB Metadata & Contents ==="
-          dpkg-deb -I packages/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
-          dpkg-deb -c packages/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
+          dpkg-deb -I dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
+          dpkg-deb -c dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
 
           INSP_DIR="$(mktemp -d /tmp/inspect-pkgs.XXXXXX)"
           trap 'rm -rf "${INSP_DIR}"' EXIT
-          unzip -q packages/ImagentBridge.ipa -d "${INSP_DIR}/ipa"
-          dpkg-deb -x packages/com.local.imagentbridge_1.0.0_iphoneos-arm.deb "${INSP_DIR}/deb"
+          unzip -q dist/ImagentBridge.ipa -d "${INSP_DIR}/ipa"
+          dpkg-deb -x dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb "${INSP_DIR}/deb"
           OTOOL="${THEOS}/toolchain/linux/iphone/bin/otool"
           for bin in \
             "${INSP_DIR}/ipa/Payload/ImagentBridge.app/ImagentBridge" \
@@ -163,11 +165,12 @@ jobs:
             "${OTOOL}" -hv "${bin}"
           done
 
-      - name: Upload iOS 7 arm64 IPA & DEB artifacts
+      - name: Upload iOS 7 arm64 IPA, DEB & USB installer artifacts
         uses: actions/upload-artifact@v4
         with:
           name: imagent-bridge-ios7-arm64-packages
           path: |
-            packages/ImagentBridge.ipa
-            packages/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
+            dist/ImagentBridge.ipa
+            dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
+            dist/install-ipa-deb.ts
           if-no-files-found: error

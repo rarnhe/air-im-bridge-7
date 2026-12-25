@@ -232,7 +232,7 @@ function assertZeroPythonTooling(): void {
   const refDirName = 'src' + '_ref';
   const pyExt = '.' + 'py';
   const pyWord = 'py' + 'thon';
-  const skipDirs = new Set(['.git', 'node_modules', '.theos-cache', 'packages', refDirName]);
+  const skipDirs = new Set(['.git', 'node_modules', '.theos-cache', 'dist', 'packages', refDirName]);
 
   for (const fpath of walkFiles(REPO_ROOT, skipDirs)) {
     assert.ok(!fpath.toLowerCase().endsWith(pyExt), `Forbidden ${pyExt} file exists in repository: ${fpath}`);
