@@ -21,7 +21,7 @@
 │   ├── build-ios7.ts                           # Windows 11 + WSL2 / Linux / macOS 统一自举编译入口
 │   ├── build.sh                                # 沙盒外置 Theos 编译并输出到 dist/
 │   ├── verify-packages.ts                      # Track 2 产物校验（纯 Node ZIP 解析、arm64 Mach-O、minOS 7.0、plist、图标、DEB、install-ipa-deb.ts）
-│   └── install-ipa-deb.ts                      # USB (iproxy + ideviceinstaller) / 局域网 SSH 一键安装脚本
+│   └── install-ipa-deb.ts                      # USB (libimobiledevice 1.2.1 + OpenSSH) 一键安装脚本
 ├── tests/
 │   ├── Makefile                                # C 核心单测与规范校验 Makefile
 │   ├── run-tests.ts                            # 跨平台测试入口（Windows 宿主机 + WSL2 / Unix）
@@ -108,7 +108,7 @@
 | `npm run build:ios7`（或 `npm run build`） | `make build` | **Track 2**：通过 `node scripts/build-ios7.ts` 自举检测并调用沙盒外置构建（`/tmp/imagent-build.*`，`TARGET=iphone:clang:11.4:7.0`，`ARCHS=arm64`），生成 `dist/ImagentBridge.ipa`、`dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb` 并拷贝 `dist/install-ipa-deb.ts`，不污染 `src/`。 |
 | `npm run verify:packages` | — | 运行 `node scripts/verify-packages.ts`，纯 Node 解析 `dist/ImagentBridge.ipa` 并校验 `dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb`（Windows 下自动通过 WSL `dpkg-deb`），验证 5 个 `arm64` Mach-O 二进制与 `minOS=7.0`、`Info.plist`、10 张双态图标尺寸、DEB `DEBIAN/{control,postinst,prerm}` 权限、`dist/install-ipa-deb.ts` 以及 `src/` 扁平无污染状态。 |
 | `npm run verify` | `make verify` | 一键顺序执行 Track 1 测试 + Track 2 编译打包 + `verify-packages.ts` 全量校验。 |
-| `npm run install:ios7` | — | 运行 `node scripts/install-ipa-deb.ts`，通过 USB（`ideviceinstaller` + `iproxy`）或局域网 SSH 一键将 `dist/` 中的 IPA 与 DEB 安装到真机并验证守护进程已加载。 |
+| `npm run install:ios7` | — | 运行 `node scripts/install-ipa-deb.ts`，通过 USB（`libimobiledevice 1.2.1` + `iproxy 49227 -> 22` + OpenSSH stdin 流式传包）一键安装 `dist/` 中的 IPA 与 DEB 并校验守护进程已加载。 |
 | `npm run clean` | `make clean` | 清理 `dist/` 与测试临时目录。 |
 
 ### 构建产物（`dist/`）
@@ -143,14 +143,18 @@
 
 > 前置条件：设备为已越狱的 iOS 7.x `arm64` 设备（如 iPad Air），已安装 **Cydia Substrate（MobileSubstrate）** 与 **OpenSSH**；安装未签名 IPA 时需安装 **AppSync Unified**。
 
-### 方式一：一键脚本安装（推荐，支持 USB 与局域网 SSH）
+### 方式一：USB 一键脚本安装（推荐，兼容 Windows 11 `libimobiledevice 1.2.1` 与 iOS 7 OpenSSH）
 
-`install-ipa-deb.ts` 自动按顺序查找同目录（适合直接运行 `dist/install-ipa-deb.ts` 或 CI 下载包）或 `../dist/`（适合运行 `npm run install:ios7`），并自动完成：
-- 调用 `ideviceinstaller` 通过 USB 安装 `ImagentBridge.ipa`（若未安装 `ideviceinstaller` 会跳过并提示手动安装）；
-- 当目标为 `127.0.0.1` 时自动拉起 `iproxy` 建立 USB SSH 隧道（默认端口 `2222 -> 22`），通过 `scp` 上传 DEB 后在设备端执行 `export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i ...` 并校验 `launchctl list | grep -F com.local.messagebulletindaemon`。
+`install-ipa-deb.ts` 仅依赖 Node.js 内置模块，支持以下自动查找与兼容逻辑：
+- **安装包路径**：优先查找脚本同目录（适合 `node dist\install-ipa-deb.ts` 或解压 CI Artifact 后运行 `node install-ipa-deb.ts`），不存在时自动回退至 `../dist/`（适合 `npm run install:ios7`）。
+- **`libimobiledevice 1.2.1` 工具路径**：按顺序自动查找同目录 `libimobiledevice.1.2.1-r1122-win-x64` → 产物目录 `libimobiledevice.1.2.1-r1122-win-x64` → `%LOCALAPPDATA%\Programs\libimobiledevice.1.2.1-r1122-win-x64` → 系统 `PATH`。（注意：`npm run clean` 会删除整个 `dist/` 目录，放在 `dist\libimobiledevice.1.2.1-r1122-win-x64` 中的工具也会一并被清理；如需长期复用，建议放至 `%LOCALAPPDATA%\Programs\libimobiledevice.1.2.1-r1122-win-x64`。）
+- **安装流程**：
+  - 使用 `idevice_id -l` 识别唯一连接的 USB 设备；
+  - `ipa` / `both` 模式：调用 `ideviceinstaller -u <id> -i <ipa>` 并校验 `Install: Complete`；
+  - `deb` / `both` 模式：拉起 `iproxy 49227 22 <id>` 建立 USB 隧道，通过 `ssh -T -p 49227 -o HostKeyAlgorithms=+ssh-rsa -o HostKeyAlias=ipad-<id> -o ConnectTimeout=10 root@127.0.0.1`（兼容 iOS 7 OpenSSH RSA 算法，仅需输入一次 `root` 密码）将 `.deb` 经 stdin 流式写入设备临时文件，自动执行 `export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"`、`dpkg -i`、`dpkg-query` 安装状态核验及 `launchctl list | grep -F com.local.messagebulletindaemon`。
 
 ```powershell
-# 1. 在仓库根目录执行（默认通过 USB iproxy 127.0.0.1:2222）
+# 1. 在仓库根目录执行（默认 both，同时安装 IPA 与 DEB）
 npm run install:ios7
 
 # 2. 在仓库根目录直接运行 dist/ 内的脚本
@@ -159,20 +163,16 @@ node dist\install-ipa-deb.ts
 # 3. 解压 CI Artifact 后，在解压目录内直接运行
 node install-ipa-deb.ts
 
-# 4. 通过局域网 Wi-Fi SSH 安装（默认端口 22）
-node dist\install-ipa-deb.ts --host 192.168.1.50
-
-# 5. 仅重装 DEB 或仅重装 IPA
-node dist\install-ipa-deb.ts --skip-ipa --host 192.168.1.50
-node dist\install-ipa-deb.ts --skip-deb
+# 4. 仅安装 IPA 或仅安装 DEB
+node dist\install-ipa-deb.ts ipa
+node dist\install-ipa-deb.ts deb
 ```
 
-常用参数与环境变量（运行 `node dist/install-ipa-deb.ts --help` 查看完整帮助）：
-- `--host <ip>` / `IOS_SSH_HOST`：SSH 主机地址（默认 `127.0.0.1` 走 USB `iproxy`）
-- `--port <port>` / `IOS_SSH_PORT`：SSH 端口（本机回环默认 `2222`，局域网 IP 默认 `22`）
-- `--user <user>` / `IOS_SSH_USER`：SSH 用户名（默认 `root`）
-- `--udid <udid>` / `IOS_UDID`：指定 USB 设备 UDID（多设备时使用）
-- `--skip-ipa` / `--skip-deb`：跳过 IPA 或 DEB 安装
+支持的命令行参数（运行 `node dist/install-ipa-deb.ts --help` 查看完整帮助）：
+- `both`（默认）：同时安装 `ImagentBridge.ipa` 与 `com.local.imagentbridge_1.0.0_iphoneos-arm.deb`
+- `ipa`：仅安装 `ImagentBridge.ipa`
+- `deb`：仅安装 `com.local.imagentbridge_1.0.0_iphoneos-arm.deb`
+- `-h` / `--help`：显示帮助信息
 
 ### 方式二：手动安装
 

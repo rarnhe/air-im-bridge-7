@@ -569,14 +569,28 @@ function verifyFlatWorkspace(): void {
 
 function verifyDistInstaller(): void {
   assert.ok(fs.existsSync(DIST_DIR) && fs.statSync(DIST_DIR).isDirectory(), `Missing dist directory: ${DIST_DIR}`);
-  const subdirs = fs.readdirSync(DIST_DIR, { withFileTypes: true }).filter((d) => d.isDirectory());
-  assert.equal(subdirs.length, 0, `dist/ must be flat with zero subdirectories, found: ${subdirs.map((d) => d.name).join(', ')}`);
+  const allowedSubdirs = new Set(['libimobiledevice.1.2.1-r1122-win-x64']);
+  const unexpectedSubdirs = fs
+    .readdirSync(DIST_DIR, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !allowedSubdirs.has(d.name));
+  assert.equal(
+    unexpectedSubdirs.length,
+    0,
+    `dist/ must not contain unexpected subdirectories, found: ${unexpectedSubdirs.map((d) => d.name).join(', ')}`
+  );
 
   assert.ok(fs.existsSync(INSTALL_SCRIPT_PATH) && fs.statSync(INSTALL_SCRIPT_PATH).isFile(), `Missing USB installer at ${INSTALL_SCRIPT_PATH}`);
   const installerText = fs.readFileSync(INSTALL_SCRIPT_PATH, 'utf8');
   assert.ok(installerText.includes('com.local.messagebulletindaemon'), 'install-ipa-deb.ts must check com.local.messagebulletindaemon');
   assert.ok(!installerText.includes('com.local.imagentbridgedaemon'), 'install-ipa-deb.ts must not contain typo com.local.imagentbridgedaemon');
   assert.ok(installerText.includes('export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'), 'install-ipa-deb.ts must set explicit PATH for launchctl/dpkg');
+  assert.ok(installerText.includes('libimobiledevice.1.2.1-r1122-win-x64'), 'install-ipa-deb.ts must support libimobiledevice.1.2.1-r1122-win-x64 lookup');
+  assert.ok(installerText.includes('HostKeyAlgorithms=+ssh-rsa'), 'install-ipa-deb.ts must pass HostKeyAlgorithms=+ssh-rsa for iOS 7 OpenSSH');
+  assert.ok(installerText.includes("[IPROXY_PORT, '22', id]"), 'install-ipa-deb.ts must invoke iproxy with [port, 22, id] for libimobiledevice 1.2.1');
+  assert.ok(
+    installerText.includes("dpkg-query -W -f=\\'${Status}\\\\n\\' com.local.imagentbridge"),
+    'install-ipa-deb.ts must verify dpkg-query status cleanly'
+  );
   console.log('  [OK] dist/ flat layout and install-ipa-deb.ts verified.');
 }
 
