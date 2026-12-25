@@ -10,11 +10,16 @@ on:
 
 jobs:
   track1-unit-tests:
-    name: "Track 1: Unit & Architecture Tests"
+    name: "Track 1: Unit & Architecture Tests (Ubuntu)"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
 
       - name: Verify flat src/ hierarchy & reference isolation
         run: |
@@ -53,40 +58,39 @@ jobs:
             "${ASAN_OUT}/test_daemon_core"
           fi
 
-      - name: Verify iOS 7 app icon PNG formats & dimensions
+      - name: Verify repo conventions, PNG icons, Info.plist & TypeScript tooling
+        run: node tests/test_repo_conventions.ts
+
+      - name: TypeScript typecheck
         run: |
-          python3 - <<'PY'
-          import os, plistlib, struct
+          TS_TMP="$(mktemp -d /tmp/imagent-ts.XXXXXX)"
+          trap 'rm -rf "${TS_TMP}"' EXIT
+          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "${TS_TMP}" typescript @types/node
+          "${TS_TMP}/node_modules/.bin/tsc" -p tsconfig.json --typeRoots "${TS_TMP}/node_modules/@types"
 
-          expected = {
-              "Icon-76@2x.png": (152, 152),
-              "Icon-76.png": (76, 76),
-              "Icon-60@2x.png": (120, 120),
-              "Icon-Small-40@2x.png": (80, 80),
-              "Icon-Small-40.png": (40, 40),
-              "Icon-On-76@2x.png": (152, 152),
-              "Icon-On-76.png": (76, 76),
-              "Icon-On-60@2x.png": (120, 120),
-              "Icon-On-Small-40@2x.png": (80, 80),
-              "Icon-On-Small-40.png": (40, 40),
-          }
-          res_dir = "src/Resources"
-          for name, dim in expected.items():
-              p = os.path.join(res_dir, name)
-              assert os.path.isfile(p), f"Missing icon: {p}"
-              with open(p, "rb") as f:
-                  data = f.read(32)
-              assert data[:8] == b"\x89PNG\r\n\x1a\n", f"Invalid PNG magic: {p}"
-              w, h = struct.unpack(">II", data[16:24])
-              assert (w, h) == dim, f"{name}: expected {dim}, got {(w, h)}"
+  track1-windows-host:
+    name: "Track 1: Windows 11 Host Tooling & Typecheck"
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-          with open(os.path.join(res_dir, "Info.plist"), "rb") as f:
-              info = plistlib.load(f)
-          assert info["CFBundleIdentifier"] == "com.local.imagentbridge"
-          assert info["CFBundleExecutable"] == "ImagentBridge"
-          assert info["MinimumOSVersion"] == "7.0"
-          print(f"[OK] Verified all {len(expected)} PNG icons and Info.plist.")
-          PY
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run host test entrypoint (--conventions-only)
+        run: node tests/run-tests.ts --conventions-only
+
+      - name: Verify repo conventions, PNG icons, Info.plist & TypeScript tooling
+        run: node tests/test_repo_conventions.ts
+
+      - name: TypeScript typecheck
+        run: |
+          $tsTmp = Join-Path $env:RUNNER_TEMP "imagent-ts"
+          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix $tsTmp typescript "@types/node"
+          & "$tsTmp\node_modules\.bin\tsc.cmd" -p tsconfig.json --typeRoots "$tsTmp\node_modules\@types"
 
   track2-theos-ios7-arm64-build:
     name: "Track 2: iOS 7 arm64 Theos IPA + DEB Build"
@@ -95,11 +99,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - name: Install host packaging dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            ca-certificates curl dpkg fakeroot git make perl python3 unzip xz-utils zip zstd
+            ca-certificates curl dpkg fakeroot git make perl unzip xz-utils zip zstd
 
       - name: Cache Theos, Linux iOS Toolchain & iOS 11.4 SDK
         id: cache-theos
@@ -127,12 +136,12 @@ jobs:
           rm -rf /tmp/theos-sdks
 
       - name: Cross-compile iOS 7.0 arm64 IPA & DEB packages
-        run: bash scripts/build.sh
+        run: node scripts/build-ios7.ts
 
       - name: Verify arm64 Mach-O binaries, plists, icons & package contents
         run: |
           set -euo pipefail
-          python3 scripts/verify_packages.py
+          node scripts/verify-packages.ts
           echo "=== IPA Contents ==="
           unzip -l packages/ImagentBridge.ipa
           echo "=== DEB Metadata & Contents ==="

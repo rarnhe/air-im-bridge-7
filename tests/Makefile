@@ -14,7 +14,7 @@ test:
 	$(OUT_DIR)/test_message_core
 	$(OUT_DIR)/test_banner_core
 	$(OUT_DIR)/test_daemon_core
-	python3 test_repo_conventions.py
+	node test_repo_conventions.ts
 
 clean:
 	rm -rf $(OUT_DIR)

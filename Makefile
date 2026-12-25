@@ -3,13 +3,13 @@
 all: build
 
 build package:
-	@bash scripts/build.sh
+	@node scripts/build-ios7.ts
 
 test:
-	@$(MAKE) -C tests test
+	@node tests/run-tests.ts
 
 verify: test build
-	@python3 scripts/verify_packages.py
+	@node scripts/verify-packages.ts
 
 clean:
 	@$(MAKE) -C tests clean

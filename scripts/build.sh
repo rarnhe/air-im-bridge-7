@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+if [[ $# -ge 1 && -n "${1:-}" ]]; then
+    REPO_ROOT="$(cd "$1" && pwd)"
+else
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+    REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+fi
+
+CACHE_DIR="${REPO_ROOT}/.theos-cache"
 
 if [[ -z "${THEOS:-}" ]]; then
     if [[ -d "${HOME}/theos" ]]; then
@@ -10,15 +16,146 @@ if [[ -z "${THEOS:-}" ]]; then
     elif [[ -d "/opt/theos" ]]; then
         export THEOS="/opt/theos"
     else
-        echo "ERROR: THEOS not found. Set THEOS=/path/to/theos" >&2
-        exit 1
+        export THEOS="${HOME}/theos"
+    fi
+fi
+
+mkdir -p "${HOME}/.local/bin" "${HOME}/.local/lib"
+
+# In WSL2 NAT mode, inherited 127.0.0.1 / localhost proxy variables point to WSL itself rather than Windows
+if grep -qiE "microsoft|wsl" /proc/sys/kernel/osrelease 2>/dev/null; then
+    for pvar in http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY; do
+        pval="${!pvar:-}"
+        if [[ "${pval}" == *"127.0.0.1"* ]] || [[ "${pval}" == *"localhost"* ]]; then
+            unset "${pvar}" || true
+        fi
+    done
+fi
+
+# Ubuntu 22.04 / 24.04 WSL2 compatibility shim: prebuilt libLLVM-10.so requires libtinfo.so.5 (NCURSES_TINFO_5.0.19991023)
+if ! ldconfig -p 2>/dev/null | grep -q "libtinfo\.so\.5" && [[ ! -s "${HOME}/.local/lib/libtinfo.so.5" ]]; then
+    tinfo_tmp="$(mktemp -d)"
+    cat > "${tinfo_tmp}/tinfo5.c" << 'CEOF'
+int setupterm(const char *term, int filedes, int *errret) { (void)term; (void)filedes; if (errret) *errret = 1; return 0; }
+int tigetnum(const char *capname) { (void)capname; return 8; }
+void *set_curterm(void *nterm) { return nterm; }
+int del_curterm(void *oterm) { (void)oterm; return 0; }
+CEOF
+    cat > "${tinfo_tmp}/tinfo5.map" << 'MEOF'
+NCURSES_TINFO_5.0.19991023 {
+  global:
+    setupterm;
+    tigetnum;
+    set_curterm;
+    del_curterm;
+  local:
+    *;
+};
+MEOF
+    sys_cc=""
+    for cand in /usr/bin/gcc /usr/bin/cc /usr/bin/clang; do
+        if [[ -x "${cand}" ]]; then
+            sys_cc="${cand}"
+            break
+        fi
+    done
+    if [[ -n "${sys_cc}" ]]; then
+        PATH="/usr/bin:/bin" "${sys_cc}" -B/usr/bin -shared -fPIC -O2 "${tinfo_tmp}/tinfo5.c" \
+            -Wl,--version-script="${tinfo_tmp}/tinfo5.map" \
+            -Wl,-soname,libtinfo.so.5 \
+            -o "${HOME}/.local/lib/libtinfo.so.5"
+    fi
+    rm -rf "${tinfo_tmp}"
+fi
+
+export LD_LIBRARY_PATH="${HOME}/.local/lib:${LD_LIBRARY_PATH:-}"
+export PATH="${HOME}/.local/bin:${THEOS}/toolchain/linux/iphone/bin:${PATH}"
+
+extract_strip_top() {
+    local archive="$1"
+    local dest="$2"
+    mkdir -p "${dest}"
+    tar -xzf "${archive}" -C "${dest}" --strip-components=1
+}
+
+# 1. Auto-bootstrap Theos core & vendor submodules from host cache if missing
+if [[ ! -f "${THEOS}/makefiles/common.mk" ]] || [[ -z "$(ls -A "${THEOS}/vendor/include" 2>/dev/null || true)" ]] || [[ -z "$(ls -A "${THEOS}/vendor/lib" 2>/dev/null || true)" ]]; then
+    if [[ -f "${CACHE_DIR}/theos-master.tar.gz" ]]; then
+        echo "[theos] Installing Theos into ${THEOS} from .theos-cache/..."
+        mkdir -p "${THEOS}"
+        extract_strip_top "${CACHE_DIR}/theos-master.tar.gz" "${THEOS}"
+        extract_strip_top "${CACHE_DIR}/theos-headers.tar.gz" "${THEOS}/vendor/include"
+        extract_strip_top "${CACHE_DIR}/theos-lib.tar.gz" "${THEOS}/vendor/lib"
+        extract_strip_top "${CACHE_DIR}/theos-logos.tar.gz" "${THEOS}/vendor/logos"
+        extract_strip_top "${CACHE_DIR}/theos-nic.tar.gz" "${THEOS}/vendor/nic"
+        extract_strip_top "${CACHE_DIR}/theos-dm.pl.tar.gz" "${THEOS}/vendor/dm.pl"
     fi
 fi
 
 if [[ ! -f "${THEOS}/makefiles/common.mk" ]]; then
-    echo "ERROR: Invalid THEOS installation at ${THEOS}" >&2
+    echo "ERROR: Invalid THEOS installation at ${THEOS}. Run 'node scripts/build-ios7.ts' to bootstrap." >&2
     exit 1
 fi
+if [[ ! -e "${THEOS}/vendor/include/.git" ]]; then
+    mkdir -p "${THEOS}/vendor/include/.git"
+fi
+if [[ ! -e "${THEOS}/vendor/lib/.git" ]]; then
+    mkdir -p "${THEOS}/vendor/lib/.git"
+fi
+
+# 2. Auto-bootstrap iPhoneOS11.4.sdk
+if [[ ! -d "${THEOS}/sdks/iPhoneOS11.4.sdk/System/Library/Frameworks/Foundation.framework" ]]; then
+    if [[ -f "${CACHE_DIR}/iPhoneOS11.4.sdk.tar.xz" ]]; then
+        echo "[theos] Installing iPhoneOS11.4.sdk into ${THEOS}/sdks/..."
+        mkdir -p "${THEOS}/sdks"
+        tar -xJf "${CACHE_DIR}/iPhoneOS11.4.sdk.tar.xz" -C "${THEOS}/sdks"
+    else
+        echo "ERROR: iPhoneOS11.4.sdk missing under ${THEOS}/sdks. Run 'node scripts/build-ios7.ts' to bootstrap." >&2
+        exit 1
+    fi
+fi
+
+# 3. Auto-bootstrap Linux iOS arm64 Clang/ld64 toolchain
+if [[ "$(uname -s)" == "Linux" ]]; then
+    if [[ ! -x "${THEOS}/toolchain/linux/iphone/bin/arm64-apple-darwin14-ld" ]] && [[ ! -x "${THEOS}/toolchain/linux/iphone/bin/ld" ]]; then
+        if [[ -f "${CACHE_DIR}/linux-ios-arm64e-clang-toolchain.tar.lzma" ]]; then
+            echo "[theos] Installing Linux iOS arm64 Clang toolchain into ${THEOS}/toolchain/..."
+            mkdir -p "${THEOS}/toolchain"
+            tar --lzma -xf "${CACHE_DIR}/linux-ios-arm64e-clang-toolchain.tar.lzma" -C "${THEOS}/toolchain"
+            if [[ -d "${THEOS}/toolchain/ios-arm64e-clang-toolchain" ]] && [[ ! -d "${THEOS}/toolchain/linux/iphone" ]]; then
+                mkdir -p "${THEOS}/toolchain/linux"
+                mv "${THEOS}/toolchain/ios-arm64e-clang-toolchain" "${THEOS}/toolchain/linux/iphone"
+            fi
+        else
+            echo "ERROR: Linux iOS Clang toolchain missing under ${THEOS}/toolchain. Run 'node scripts/build-ios7.ts' to bootstrap." >&2
+            exit 1
+        fi
+    fi
+fi
+
+# 4. Auto-bootstrap ldid ad-hoc Mach-O code signer
+if ! command -v ldid >/dev/null 2>&1; then
+    arch="$(uname -m)"
+    ldid_src="${CACHE_DIR}/ldid_linux_x86_64"
+    if [[ "${arch}" == "aarch64" ]] || [[ "${arch}" == "arm64" ]]; then
+        ldid_src="${CACHE_DIR}/ldid_linux_aarch64"
+    fi
+    if [[ -f "${ldid_src}" ]]; then
+        echo "[theos] Installing ldid into ${HOME}/.local/bin/ldid..."
+        cp "${ldid_src}" "${HOME}/.local/bin/ldid"
+        chmod 0755 "${HOME}/.local/bin/ldid"
+    else
+        echo "ERROR: ldid not found on PATH or in ${CACHE_DIR}." >&2
+        exit 1
+    fi
+fi
+
+for req_cmd in make zip dpkg-deb; do
+    if ! command -v "${req_cmd}" >/dev/null 2>&1; then
+        echo "ERROR: Required build tool '${req_cmd}' not found. On Ubuntu/WSL2 run: sudo apt-get update && sudo apt-get install -y make zip unzip dpkg xz-utils" >&2
+        exit 1
+    fi
+done
 
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/packages}"
 BUILD_ROOT="$(mktemp -d /tmp/imagent-build.XXXXXX)"
@@ -29,6 +166,9 @@ mkdir -p "${STAGE_SRC}" "${OUT_DIR}"
 
 # Copy src/ to out-of-tree build directory so workspace src/ never gets nested .theos/ or obj/ dirs
 cp -a "${REPO_ROOT}/src/." "${STAGE_SRC}/"
+
+# Strip any CRLF line endings from Windows checkouts inside the sandbox only
+find "${STAGE_SRC}" -type f \( -name "Makefile" -o -name "*.mk" -o -name "*.m" -o -name "*.h" -o -name "*.c" -o -name "*.plist" -o -name "control" -o -name "*.sh" \) -exec sed -i 's/\r$//' {} +
 
 echo "==> Building iOS 7.0 arm64 targets via Theos (THEOS=${THEOS})..."
 make -C "${STAGE_SRC}" stage \
@@ -117,5 +257,11 @@ PKG_ARCH="$(awk -F': *' '/^Architecture:/ {print $2}' "${STAGE_SRC}/control")"
 DEB_PATH="${OUT_DIR}/${PKG_NAME}_${PKG_VER}_${PKG_ARCH}.deb"
 
 rm -f "${DEB_PATH}"
-fakeroot dpkg-deb -Zgzip -b "${DEB_WORK}" "${DEB_PATH}" >/dev/null
+if dpkg-deb --help 2>&1 | grep -q -- "--root-owner-group"; then
+    dpkg-deb --root-owner-group -Zgzip -b "${DEB_WORK}" "${DEB_PATH}" >/dev/null
+elif command -v fakeroot >/dev/null 2>&1; then
+    fakeroot dpkg-deb -Zgzip -b "${DEB_WORK}" "${DEB_PATH}" >/dev/null
+else
+    dpkg-deb -Zgzip -b "${DEB_WORK}" "${DEB_PATH}" >/dev/null
+fi
 echo "==> Built DEB: ${DEB_PATH}"

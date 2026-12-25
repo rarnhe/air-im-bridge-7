@@ -158,6 +158,7 @@ vite.config.ts.timestamp-*
 
 # Theos & iOS package build outputs
 .theos/
+.theos-cache/
 obj/
 packages/
 *.ipa
