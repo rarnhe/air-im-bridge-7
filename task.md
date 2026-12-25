@@ -1,3 +1,5 @@
+# 实现SMS劫持
+
 做出**100% 原生质感**的复古现代化改造——锁屏弹窗、顶部横幅、提示音、角标、甚至 Spotlight 搜索全都能免费蹭到系统原生的能力。
 
 要实现这个效果，**核心战场不在前台的 `MobileSMS.app`，而在后台的 `imagent` 守护进程**。
@@ -73,4 +75,72 @@ iPad 没有蜂窝短信，未登录 Apple ID 时打开“信息”会被全屏�
 1. **提取真实头文件**：直接从你这台 iPad 的 dyld shared cache 里，或者找对应 iOS 7 版本的 `IMDaemonCore.framework`、`IMCore.framework`、`IMFoundation.framework` 做 `class-dump`，确认 `IMDServiceSession` 和 `FZMessage` 的准确方法签名。
 2. **先打通“下行注入”**：先不管拦截发送，写一个极简 Tweak 注入 `imagent`，用命令行发个信号触发一次伪造的 `FZMessage` 入站。只要锁屏能成功弹出一条来自 `bot@local` 的原生通知，整个项目的 80% 难点就攻克了。
 
-你现在手头有现成的 Theos 编译环境，需要我先帮你整理一份针对 `imagent` 的最小化 Tweak 骨架（含本地 Socket 监听和 `FZMessage` 构造逻辑），还是先看怎么从设备上 dump 出准确的方法签名？
+现成的 Theos 编译环境，先帮你整理一份针对 `imagent` 的最小化 Tweak 骨架（含本地 Socket 监听和 `FZMessage` 构造逻辑），还是先看怎么从设备上 dump 出准确的方法签名？
+
+---
+
+# 实现通知劫持
+
+如果想让横幅稳定显示在屏幕底部并正确适配 iPad 横竖屏，最可控的方式是**写一个注入 `SpringBoard` 的轻量级 Tweak**。以下是核心实现思路：
+
+### 1. 定位目标类（以 iOS 7/8 为例）
+
+通知横幅由 `SpringBoard` 进程统一渲染，核心类集中在 `SBBanner*` 与 `SBBulletinBanner*`：
+
+* **`SBBulletinBannerController`**：负责通知队列、弹出时机与消失逻辑。
+* **`SBBannerContainerViewController` / `SBBannerContainerView`**：负责横幅的容器布局、滑入/滑出动画和手势交互。
+* **`SBBannerContextView`**：实际承载通知内容（图标、标题、正文）的视图。
+
+> 注：如果是 iOS 10 及以上系统，架构已重构为 `UserNotificationsUIKit`，核心类变为 `SBNotificationBannerDestination` 与 `NCNotificationShortLookViewController`。
+
+---
+
+### 2. 核心 Hook 思路（Logos 骨架）
+
+仅仅修改最终显示的 `frame.origin.y` 会导致动画穿帮（横幅会从顶部瞬间掉到底部）。完整实现需要同时接管**布局坐标**和**进出场动画的起止位置**：
+
+```objc
+%hook SBBannerContainerView
+
+- (void)layoutSubviews {
+    %orig;
+    
+    // 获取当前横幅内容视图（不同小版本 ivar/property 名需用 class-dump 确认）
+    UIView *bannerView = [self bannerView];
+    if (!bannerView) return;
+
+    CGRect superBounds = self.bounds;
+    CGRect frame = bannerView.frame;
+
+    // 1. 留出底部安全边距（避开控制中心边缘手势）
+    CGFloat bottomMargin = 20.0;
+    frame.origin.y = superBounds.size.height - frame.size.height - bottomMargin;
+    bannerView.frame = frame;
+}
+
+%end
+
+```
+
+在 `SBBannerContainerViewController` 中，还需处理进出场动画：
+
+* **原生逻辑**：初始位置 `y = -height` → 动画滑入至 `y = 0` → 消失时滑回 `y = -height`。
+* **底部逻辑**：将隐藏状态的 `y` 改为 `superBounds.size.height`（屏幕底边之外），让横幅**从下往上滑出**，超时后向下滑回屏幕外。
+
+---
+
+### 3. iPad 适配的 3 个关键坑点
+
+1. **横竖屏坐标系**：在老版本 iOS（尤其是 iOS 7）中，`[UIScreen mainScreen].bounds` 不会随设备旋转自动交换宽高。计算底部 `y` 坐标时，**务必使用 `self.bounds.size.height`（容器自身坐标系）**，不要直接用屏幕绝对高度。
+2. **手势方向与控制中心冲突**：原生横幅支持“向上滑关闭”。移到底部后，向上滑关闭不符合直觉，且底部边缘容易误触控制中心。建议：
+* 给横幅底部留出 `15pt ~ 30pt` 的间距（如上面代码中的 `bottomMargin`）。
+* Hook 容器内的滑动手势回调，将关闭判定从 `translation.y < 0` 改为 `translation.y > 0`（改为**向下滑关闭**）。
+
+
+3. **软键盘遮挡**：如果正在打字时收到通知，底部横幅会被键盘挡住。可以监听 `UIKeyboardWillShowNotification` / `UIKeyboardWillHideNotification`，在键盘弹出时把 `bottomMargin` 动态加上键盘高度，或者直接将横幅所在 `UIWindow` 的 `windowLevel` 提至键盘之上。
+
+---
+
+### 4. 验证方法
+
+建议先用 **FLEXall / FLEXing** 在真机上注入 `SpringBoard`，触发一条测试通知后直接用视图检视器点选横幅，能立刻看到当前系统小版本准确的视图层级、类名和 `frame` 变化，比盲猜头文件快得多。
