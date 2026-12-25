@@ -229,13 +229,38 @@ chmod 0644 "${DEB_WORK}/DEBIAN/control"
 cat > "${DEB_WORK}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 mkdir -p /var/mobile/MessageBridge
+if [ ! -f /var/mobile/MessageBridge/.state ]; then
+    printf "0" > /var/mobile/MessageBridge/.state
+fi
 chown -R mobile:mobile /var/mobile/MessageBridge 2>/dev/null || true
-chmod 0755 /usr/local/bin/message_bulletin_daemon 2>/dev/null || true
-chmod 0644 /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
-if [ -x /bin/launchctl ]; then
-    /bin/launchctl unload /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
-    /bin/launchctl load -w /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
+chmod 0755 /var/mobile/MessageBridge 2>/dev/null || true
+chown root:wheel \
+    /Library/LaunchDaemons/com.local.messagebulletindaemon.plist \
+    /usr/local/bin/message_bulletin_daemon \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.plist 2>/dev/null || true
+chown -R root:wheel /System/Library/BulletinBoardPlugins/MessageBulletin.bundle 2>/dev/null || true
+chmod 0644 \
+    /Library/LaunchDaemons/com.local.messagebulletindaemon.plist \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.plist \
+    /System/Library/BulletinBoardPlugins/MessageBulletin.bundle/Info.plist 2>/dev/null || true
+chmod 0755 \
+    /usr/local/bin/message_bulletin_daemon \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.dylib \
+    /System/Library/BulletinBoardPlugins/MessageBulletin.bundle \
+    /System/Library/BulletinBoardPlugins/MessageBulletin.bundle/MessageBulletin 2>/dev/null || true
+launchctl unload /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
+launchctl load -w /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
+killall -9 imagent 2>/dev/null || true
+killall -9 MobileSMS 2>/dev/null || true
+if [ -z "${CYDIA:-}" ]; then
+    killall -9 SpringBoard 2>/dev/null || true
 fi
 exit 0
 EOF
@@ -244,9 +269,8 @@ chmod 0755 "${DEB_WORK}/DEBIAN/postinst"
 cat > "${DEB_WORK}/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
-if [ -x /bin/launchctl ]; then
-    /bin/launchctl unload /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
-fi
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+launchctl unload /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
 exit 0
 EOF
 chmod 0755 "${DEB_WORK}/DEBIAN/prerm"

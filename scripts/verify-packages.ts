@@ -478,12 +478,21 @@ function verifyDeb(): void {
 
     const postinstText = fs.readFileSync(postinstFile, 'utf8');
     assert.ok(postinstText.startsWith('#!/bin/sh'), 'DEBIAN/postinst must start with #!/bin/sh');
-    assert.ok(postinstText.includes('/var/mobile/MessageBridge'), 'DEBIAN/postinst missing /var/mobile/MessageBridge');
-    assert.ok(postinstText.includes('com.local.messagebulletindaemon.plist'), 'DEBIAN/postinst missing LaunchDaemon load');
+    assert.ok(postinstText.includes('export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'), 'DEBIAN/postinst missing explicit PATH');
+    assert.ok(!postinstText.includes('/bin/launchctl'), 'DEBIAN/postinst must not hardcode /bin/launchctl');
+    assert.ok(postinstText.includes('/var/mobile/MessageBridge/.state'), 'DEBIAN/postinst missing .state initialization');
+    assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
+    assert.ok(postinstText.includes('chown -R root:wheel /System/Library/BulletinBoardPlugins/MessageBulletin.bundle'), 'DEBIAN/postinst missing bundle chown root:wheel');
+    assert.ok(postinstText.includes('launchctl load -w /Library/LaunchDaemons/com.local.messagebulletindaemon.plist'), 'DEBIAN/postinst missing LaunchDaemon load');
+    assert.ok(postinstText.includes('killall -9 imagent'), 'DEBIAN/postinst missing imagent restart');
+    assert.ok(postinstText.includes('killall -9 MobileSMS'), 'DEBIAN/postinst missing MobileSMS restart');
+    assert.ok(postinstText.includes('killall -9 SpringBoard'), 'DEBIAN/postinst missing SpringBoard restart');
 
     const prermText = fs.readFileSync(prermFile, 'utf8');
     assert.ok(prermText.startsWith('#!/bin/sh'), 'DEBIAN/prerm must start with #!/bin/sh');
-    assert.ok(prermText.includes('com.local.messagebulletindaemon.plist'), 'DEBIAN/prerm missing LaunchDaemon unload');
+    assert.ok(prermText.includes('export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'), 'DEBIAN/prerm missing explicit PATH');
+    assert.ok(!prermText.includes('/bin/launchctl'), 'DEBIAN/prerm must not hardcode /bin/launchctl');
+    assert.ok(prermText.includes('launchctl unload /Library/LaunchDaemons/com.local.messagebulletindaemon.plist'), 'DEBIAN/prerm missing LaunchDaemon unload');
 
     const dataModes = parseTarListingModes(dataListing);
     assertArchiveMode(dataModes, './Library/MobileSubstrate/DynamicLibraries/ImagentMessage.dylib', '-rwxr-xr-x');
