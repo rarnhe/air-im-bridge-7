@@ -1,0 +1,1483 @@
+#import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <objc/runtime.h>
+#include <substrate.h>
+#include <notify.h>
+#include <dlfcn.h>
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <sys/time.h>
+#include <sys/stat.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
+#include <spawn.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <time.h>
+
+#include "banner_core.h"
+
+extern char **environ;
+
+static NSString *const kBridgeBundleID = @"com.local.imagentbridge";
+static NSString *const kBridgeBulletinSectionID = @"com.local.imagentbridge.bulletin";
+static NSString *const kAppBundlePath = @"/Applications/ImagentBridge.app";
+static NSString *const kDefaultBridgeDir = @"/var/mobile/MessageBridge";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/message_bulletin_daemon";
+static NSString *const kFallbackDaemonBinPath = @"/Applications/ImagentBridge.app/daemon/message_bulletin_daemon";
+
+static const char *kNotifyToggle = "com.local.imagentbridge.toggle";
+static const char *kNotifyStart = "com.local.imagentbridge.start";
+static const char *kNotifyStop = "com.local.imagentbridge.stop";
+static const char *kNotifyStateSync = "com.local.imagentbridge.state";
+static const char *kNotifyTweakActive = "com.local.imagentbridge.tweak";
+static const char *kNotifyBulletinSignal = "com.local.imagentbridge.notify";
+static const char *kNotifyBBPluginActive = "com.local.imagentbridge.bbplugin";
+
+static int gToggleToken = NOTIFY_TOKEN_INVALID;
+static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
+static int gTweakActiveToken = NOTIFY_TOKEN_INVALID;
+static int gToggleWatchToken = NOTIFY_TOKEN_INVALID;
+static int gStateWatchToken = NOTIFY_TOKEN_INVALID;
+static int gNotifyWatchToken = NOTIFY_TOKEN_INVALID;
+static BOOL gDidInitializeFromDisk = NO;
+static uint64_t gToggleGeneration = 0;
+static CFAbsoluteTime gLastToggleAt = 0;
+
+static UIImage *(*orig_SBApplicationIcon_generateIconImage)(id, SEL, int) = NULL;
+static void (*orig_SBApplicationIcon_launchFromLocation)(id, SEL, int) = NULL;
+static void (*orig_SBApplicationIcon_launchFromLocationContext)(id, SEL, int, id) = NULL;
+static id (*orig_SBApplicationIcon_badgeNumberOrString)(id, SEL) = NULL;
+static void (*orig_SBIconController_iconTapped)(id, SEL, id) = NULL;
+static void (*orig_SBIconController_launchIcon)(id, SEL, id) = NULL;
+static void (*orig_SBUIController_activateApplicationAnimated)(id, SEL, id) = NULL;
+
+static id gBBServer = nil;
+static id gBBLocalStore = nil;
+static id gRegisteredDataProvider = nil;
+static BOOL gDidAttemptManualBBReg = NO;
+static id (*orig_BBServer_init)(id, SEL) = NULL;
+static void (*orig_BBServer_loadAllPlugins)(id, SEL) = NULL;
+static void (*orig_BBLocalStore_loadAll)(id, SEL) = NULL;
+static id (*orig_BBLocalStore_initWithDelegateQueue)(id, SEL, id, id) = NULL;
+
+/* Bottom banner hijack state */
+static imb_banner_config_t gBannerConfig;
+static imb_banner_queue_t gBannerQueue;
+static imb_banner_phase_t gBannerPhase = IMB_BANNER_PHASE_IDLE;
+static BOOL gBannerAnimating = NO;
+static __weak UIView *gActiveBannerContainerView = nil;
+static __weak UIViewController *gActiveBannerViewController = nil;
+static BOOL gKeyboardObserversInstalled = NO;
+static BOOL gIsPumpScheduled = NO;
+
+static void (*orig_SBBannerContainerView_layoutSubviews)(id, SEL) = NULL;
+static void (*orig_SBBannerContainerView_handlePanGesture)(id, SEL, id) = NULL;
+static void (*orig_SBBannerContainerView_handlePan)(id, SEL, id) = NULL;
+static void (*orig_SBBannerContainerVC_viewDidLoad)(id, SEL) = NULL;
+static void (*orig_SBBannerContainerVC_viewWillAppear)(id, SEL, BOOL) = NULL;
+static void (*orig_SBBannerContainerVC_viewDidAppear)(id, SEL, BOOL) = NULL;
+static void (*orig_SBBannerContainerVC_viewDidLayoutSubviews)(id, SEL) = NULL;
+static void (*orig_SBBannerContainerVC_willAnimateRotation)(id, SEL, UIInterfaceOrientation, NSTimeInterval) = NULL;
+static void (*orig_SBBannerContainerVC_handleBannerPan)(id, SEL, id) = NULL;
+static void (*orig_SBBannerContainerVC_handlePan)(id, SEL, id) = NULL;
+static void (*orig_SBBannerContainerVC_presentBannerView)(id, SEL, id, id) = NULL;
+static void (*orig_SBBannerContainerVC_dismissBannerWithReason)(id, SEL, NSInteger, id) = NULL;
+static void (*orig_SBBannerContainerVC_tryToDismiss)(id, SEL, BOOL, NSInteger) = NULL;
+static void (*orig_SBBulletinBannerController_dismissBanner)(id, SEL, id, NSInteger) = NULL;
+
+static uint64_t CurrentTimeMs(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)(tv.tv_usec / 1000);
+}
+
+static NSString *GetBridgeDirPath(void) {
+    const char *env = getenv("MESSAGE_BRIDGE_DIR");
+    if (env && env[0] != '\0') {
+        NSString *p = [NSString stringWithUTF8String:env];
+        if (p.length > 0) return p;
+    }
+    return kDefaultBridgeDir;
+}
+
+static NSString *GetStateFilePath(void) {
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@".state"];
+}
+
+static NSString *GetNotifyPlistPath(void) {
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@".notify.plist"];
+}
+
+static NSString *GetDaemonLogPath(void) {
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"daemon.log"];
+}
+
+static NSString *GetDaemonPidPath(void) {
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"daemon.pid"];
+}
+
+static uint16_t GetDaemonPort(void) {
+    const char *env = getenv("MESSAGE_BRIDGE_PORT");
+    if (env && env[0] != '\0') {
+        long v = strtol(env, NULL, 10);
+        if (v > 0 && v <= 65535) return (uint16_t)v;
+    }
+    return 8788;
+}
+
+static void TweakAppendLog(NSString *msg) {
+    if (!msg) return;
+    FILE *fp = fopen([GetDaemonLogPath() UTF8String], "a");
+    if (!fp) return;
+    time_t now = time(NULL);
+    struct tm tmBuf;
+    localtime_r(&now, &tmBuf);
+    char ts[32];
+    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
+    fprintf(fp, "%s [Tweak] %s\n", ts, [msg UTF8String] ?: "");
+    fclose(fp);
+}
+
+static BOOL IsBulletinPluginActive(void) {
+    int tok = NOTIFY_TOKEN_INVALID;
+    if (notify_register_check(kNotifyBBPluginActive, &tok) != NOTIFY_STATUS_OK) {
+        return NO;
+    }
+    uint64_t active = 0;
+    uint32_t st = notify_get_state(tok, &active);
+    notify_cancel(tok);
+    return (st == NOTIFY_STATUS_OK && active != 0);
+}
+
+@interface NSObject (BridgeSpringBoardPrivate)
++ (instancetype)sharedInstance;
++ (instancetype)sharedInstanceIfExists;
+- (id)model;
+- (BOOL)isEditing;
+- (id)icon;
+- (void)setHighlighted:(BOOL)highlighted;
+- (id)expectedIconForDisplayIdentifier:(NSString *)identifier;
+- (id)applicationIconForDisplayIdentifier:(NSString *)identifier;
+- (NSString *)applicationBundleID;
+- (NSString *)leafIdentifier;
+- (NSString *)bundleIdentifier;
+- (NSString *)displayIdentifier;
+- (void)reloadIconImage;
+- (void)reloadIconImagePurgingImageCache:(BOOL)purge;
+- (UIView *)bannerView;
+- (id)bannerContextView;
+- (void)_dismissBanner:(id)banner withReason:(NSInteger)reason;
+- (void)dismissBannerViewWithReason:(NSInteger)reason completion:(id)completion;
+- (void)_tryToDismissWithAnimation:(BOOL)animated reason:(NSInteger)reason;
+@end
+
+static BOOL ReadDiskState(void) {
+    NSError *err = nil;
+    NSString *raw = [NSString stringWithContentsOfFile:GetStateFilePath() encoding:NSUTF8StringEncoding error:&err];
+    if (!raw || err) return NO;
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return [trimmed isEqualToString:@"1"];
+}
+
+static void WriteDiskState(uint64_t state) {
+    [[NSFileManager defaultManager] createDirectoryAtPath:GetBridgeDirPath()
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    NSString *val = (state != 0) ? @"1" : @"0";
+    [val writeToFile:GetStateFilePath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static BOOL ReadToggleState(void) {
+    uint64_t toggleState = 0;
+    uint64_t syncState = 0;
+    BOOL hasToggle = NO;
+    BOOL hasSync = NO;
+
+    if (gToggleToken != NOTIFY_TOKEN_INVALID && notify_get_state(gToggleToken, &toggleState) == NOTIFY_STATUS_OK) {
+        hasToggle = YES;
+        if (toggleState != 0) return YES;
+    }
+    if (gStateSyncToken != NOTIFY_TOKEN_INVALID && notify_get_state(gStateSyncToken, &syncState) == NOTIFY_STATUS_OK) {
+        hasSync = YES;
+        if (syncState != 0) return YES;
+    }
+
+    if (!gDidInitializeFromDisk) {
+        gDidInitializeFromDisk = YES;
+        if (ReadDiskState()) {
+            if (gToggleToken != NOTIFY_TOKEN_INVALID) {
+                notify_set_state(gToggleToken, 1);
+            }
+            return YES;
+        }
+    }
+
+    if (hasToggle || hasSync) return NO;
+    return ReadDiskState();
+}
+
+static BOOL IsBridgeIcon(id icon) {
+    if (!icon) return NO;
+    if ([icon respondsToSelector:@selector(applicationBundleID)]) {
+        NSString *bid = [icon applicationBundleID];
+        if (bid && [bid isEqualToString:kBridgeBundleID]) return YES;
+    }
+    if ([icon respondsToSelector:@selector(leafIdentifier)]) {
+        NSString *leaf = [icon leafIdentifier];
+        if (leaf && [leaf isEqualToString:kBridgeBundleID]) return YES;
+    }
+    return NO;
+}
+
+static BOOL IsBridgeApplication(id app) {
+    if (!app) return NO;
+    if ([app respondsToSelector:@selector(bundleIdentifier)]) {
+        NSString *bid = [app bundleIdentifier];
+        if (bid && [bid isEqualToString:kBridgeBundleID]) return YES;
+    }
+    if ([app respondsToSelector:@selector(displayIdentifier)]) {
+        NSString *did = [app displayIdentifier];
+        if (did && [did isEqualToString:kBridgeBundleID]) return YES;
+    }
+    return NO;
+}
+
+static NSString *ResolveBridgeAppBundlePath(id icon) {
+    if (icon) {
+        SEL appSel = NSSelectorFromString(@"application");
+        if ([icon respondsToSelector:appSel]) {
+            id app = ((id (*)(id, SEL))[icon methodForSelector:appSel])(icon, appSel);
+            if (app) {
+                SEL pathSel = NSSelectorFromString(@"path");
+                if ([app respondsToSelector:pathSel]) {
+                    id p = ((id (*)(id, SEL))[app methodForSelector:pathSel])(app, pathSel);
+                    if ([p isKindOfClass:[NSString class]] && ((NSString *)p).length > 0) {
+                        return (NSString *)p;
+                    }
+                }
+                SEL bundleSel = NSSelectorFromString(@"bundle");
+                if ([app respondsToSelector:bundleSel]) {
+                    id b = ((id (*)(id, SEL))[app methodForSelector:bundleSel])(app, bundleSel);
+                    if ([b isKindOfClass:[NSBundle class]] && ((NSBundle *)b).bundlePath.length > 0) {
+                        return ((NSBundle *)b).bundlePath;
+                    }
+                }
+            }
+        }
+    }
+    dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
+    Class proxyCls = objc_getClass("LSApplicationProxy");
+    SEL proxySel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+    if (proxyCls && [proxyCls respondsToSelector:proxySel]) {
+        id proxy = ((id (*)(id, SEL, id))[proxyCls methodForSelector:proxySel])(proxyCls, proxySel, kBridgeBundleID);
+        SEL urlSel = NSSelectorFromString(@"bundleURL");
+        if (proxy && [proxy respondsToSelector:urlSel]) {
+            NSURL *u = ((id (*)(id, SEL))[proxy methodForSelector:urlSel])(proxy, urlSel);
+            if ([u isKindOfClass:[NSURL class]] && u.path.length > 0) {
+                return u.path;
+            }
+        }
+    }
+    return kAppBundlePath;
+}
+
+static UIImage *LoadMaskedIconImage(id icon, BOOL isOn, UIImage *origImg) {
+    NSArray *candidates = isOn
+        ? @[@"Icon-On-76@2x.png", @"Icon-On-76.png", @"Icon-On-60@2x.png"]
+        : @[@"Icon-76@2x.png", @"Icon-76.png", @"Icon-60@2x.png"];
+
+    NSString *bundlePath = ResolveBridgeAppBundlePath(icon);
+    UIImage *customImg = nil;
+    for (NSString *name in candidates) {
+        NSString *fullPath = [bundlePath stringByAppendingPathComponent:name];
+        customImg = [UIImage imageWithContentsOfFile:fullPath];
+        if (!customImg && ![bundlePath isEqualToString:kAppBundlePath]) {
+            customImg = [UIImage imageWithContentsOfFile:[kAppBundlePath stringByAppendingPathComponent:name]];
+        }
+        if (customImg) break;
+    }
+
+    if (!customImg) return origImg;
+    if (!origImg || origImg.size.width <= 0 || origImg.size.height <= 0) return customImg;
+
+    UIGraphicsBeginImageContextWithOptions(origImg.size, NO, origImg.scale);
+    CGRect rect = CGRectMake(0, 0, origImg.size.width, origImg.size.height);
+    [customImg drawInRect:rect];
+    [origImg drawInRect:rect blendMode:kCGBlendModeDestinationIn alpha:1.0];
+    UIImage *masked = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return masked ?: customImg;
+}
+
+static void ReloadIconObject(id icon) {
+    if (!icon) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([icon respondsToSelector:@selector(reloadIconImagePurgingImageCache:)]) {
+            [icon reloadIconImagePurgingImageCache:YES];
+        } else if ([icon respondsToSelector:@selector(reloadIconImage)]) {
+            [icon reloadIconImage];
+        }
+    });
+}
+
+static void ReloadBridgeIconFromModel(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        Class icClass = objc_getClass("SBIconController");
+        if (!icClass || ![icClass respondsToSelector:@selector(sharedInstance)]) return;
+        id controller = [icClass sharedInstance];
+        if (!controller || ![controller respondsToSelector:@selector(model)]) return;
+        id model = [controller model];
+        if (!model) return;
+
+        id icon = nil;
+        if ([model respondsToSelector:@selector(expectedIconForDisplayIdentifier:)]) {
+            icon = [model expectedIconForDisplayIdentifier:kBridgeBundleID];
+        }
+        if (!icon && [model respondsToSelector:@selector(applicationIconForDisplayIdentifier:)]) {
+            icon = [model applicationIconForDisplayIdentifier:kBridgeBundleID];
+        }
+        if (icon) {
+            ReloadIconObject(icon);
+        }
+    });
+}
+
+static BOOL ProbeDaemonPort(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) {
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(GetDaemonPort());
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    BOOL ok = NO;
+    if (rc == 0) {
+        ok = YES;
+    } else if (rc < 0 && errno == EINPROGRESS) {
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 120000;
+        int sel = select(fd + 1, NULL, &wfds, NULL, &tv);
+        if (sel > 0) {
+            int soErr = 0;
+            socklen_t len = sizeof(soErr);
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0) {
+                ok = YES;
+            }
+        }
+    }
+
+    close(fd);
+    return ok;
+}
+
+static BOOL SendDaemonTriggerPost(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return NO;
+
+    struct timeval tv;
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    uint16_t port = GetDaemonPort();
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+
+    BOOL ok = NO;
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+        char req[256];
+        int len = snprintf(req, sizeof(req),
+                           "POST /trigger HTTP/1.1\r\n"
+                           "Host: 127.0.0.1:%u\r\n"
+                           "Content-Length: 0\r\n"
+                           "Connection: close\r\n\r\n",
+                           (unsigned int)port);
+        if (len > 0 && send(fd, req, (size_t)len, 0) > 0) {
+            char sink[256];
+            recv(fd, sink, sizeof(sink), 0);
+            ok = YES;
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+static BOOL IsDaemonProcessAlive(void) {
+    NSError *err = nil;
+    NSString *raw = [NSString stringWithContentsOfFile:GetDaemonPidPath() encoding:NSUTF8StringEncoding error:&err];
+    if (!raw || err) return NO;
+    int pid = [raw intValue];
+    if (pid <= 1) return NO;
+    return (kill((pid_t)pid, 0) == 0 || errno == EPERM);
+}
+
+static void EnsureDaemonRunning(void) {
+    if (ProbeDaemonPort() || IsDaemonProcessAlive()) {
+        return;
+    }
+
+    const char *candidates[2] = {
+        [kDaemonBinPath UTF8String],
+        [kFallbackDaemonBinPath UTF8String]
+    };
+
+    for (int i = 0; i < 2; i++) {
+        const char *binPath = candidates[i];
+        if (!binPath || access(binPath, X_OK) != 0) continue;
+        pid_t pid = 0;
+        char *argv[] = { (char *)binPath, NULL };
+        if (posix_spawn(&pid, binPath, NULL, NULL, argv, environ) == 0) {
+            return;
+        }
+    }
+}
+
+/* ==================== Sequential Queue & Direct Bulletin Delivery ==================== */
+
+static void PresentSystemBannerDirect(NSString *title, NSString *message) {
+    NSString *safeTitle = (title && title.length > 0) ? title : @"bot@local";
+    NSString *safeMsg = (message && message.length > 0) ? message : @"";
+    if (safeMsg.length == 0) return;
+
+    dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
+    Class reqClass = objc_getClass("BBBulletinRequest");
+    Class bannerClass = objc_getClass("SBBulletinBannerController");
+    Class actionClass = objc_getClass("BBAction");
+    Class soundClass = objc_getClass("BBSound");
+
+    if (reqClass) {
+        id req = [[reqClass alloc] init];
+        if (req) {
+            SEL setTitleSel = NSSelectorFromString(@"setTitle:");
+            SEL setMsgSel = NSSelectorFromString(@"setMessage:");
+            SEL setSecIDSel = NSSelectorFromString(@"setSectionID:");
+            SEL setSecSel = NSSelectorFromString(@"setSection:");
+            SEL setDateSel = NSSelectorFromString(@"setDate:");
+            SEL setPubDateSel = NSSelectorFromString(@"setPublicationDate:");
+            SEL setLastIntSel = NSSelectorFromString(@"setLastInterruptDate:");
+            SEL setRecencySel = NSSelectorFromString(@"setRecencyDate:");
+            SEL setUnreadSel = NSSelectorFromString(@"setShowsUnreadIndicator:");
+            SEL setClearSel = NSSelectorFromString(@"setClearable:");
+            SEL setRidSel = NSSelectorFromString(@"setRecordID:");
+            SEL setPidSel = NSSelectorFromString(@"setPublisherBulletinID:");
+            SEL setActionSel = NSSelectorFromString(@"setDefaultAction:");
+            SEL setSoundSel = NSSelectorFromString(@"setSound:");
+
+            NSDate *now = [NSDate date];
+            NSString *uniqueId = [NSString stringWithFormat:@"com.local.imagentbridge.%llu.%u",
+                                  (unsigned long long)([now timeIntervalSince1970] * 1000.0),
+                                  (unsigned)arc4random()];
+
+            if ([req respondsToSelector:setTitleSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setTitleSel])(req, setTitleSel, safeTitle);
+            }
+            if ([req respondsToSelector:setMsgSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setMsgSel])(req, setMsgSel, safeMsg);
+            }
+            if ([req respondsToSelector:setSecIDSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setSecIDSel])(req, setSecIDSel, kBridgeBulletinSectionID);
+            }
+            if ([req respondsToSelector:setSecSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setSecSel])(req, setSecSel, kBridgeBulletinSectionID);
+            }
+            if ([req respondsToSelector:setDateSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setDateSel])(req, setDateSel, now);
+            }
+            if ([req respondsToSelector:setPubDateSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setPubDateSel])(req, setPubDateSel, now);
+            }
+            if ([req respondsToSelector:setLastIntSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setLastIntSel])(req, setLastIntSel, now);
+            }
+            if ([req respondsToSelector:setRecencySel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setRecencySel])(req, setRecencySel, now);
+            }
+            if ([req respondsToSelector:setUnreadSel]) {
+                ((void (*)(id, SEL, BOOL))[req methodForSelector:setUnreadSel])(req, setUnreadSel, YES);
+            }
+            if ([req respondsToSelector:setClearSel]) {
+                ((void (*)(id, SEL, BOOL))[req methodForSelector:setClearSel])(req, setClearSel, YES);
+            }
+            if ([req respondsToSelector:setRidSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setRidSel])(req, setRidSel, uniqueId);
+            }
+            if ([req respondsToSelector:setPidSel]) {
+                ((void (*)(id, SEL, id))[req methodForSelector:setPidSel])(req, setPidSel, uniqueId);
+            }
+            if (actionClass && [req respondsToSelector:setActionSel]) {
+                SEL actionUrlSel = NSSelectorFromString(@"actionWithLaunchURL:");
+                id act = nil;
+                if ([actionClass respondsToSelector:actionUrlSel]) {
+                    act = ((id (*)(id, SEL, id))[actionClass methodForSelector:actionUrlSel])(
+                        actionClass, actionUrlSel, [NSURL URLWithString:@"sms://"]);
+                }
+                if (act) {
+                    ((void (*)(id, SEL, id))[req methodForSelector:setActionSel])(req, setActionSel, act);
+                }
+            }
+            if (soundClass && [req respondsToSelector:setSoundSel]) {
+                SEL soundSel = NSSelectorFromString(@"alertSoundWithSystemSoundID:");
+                if ([soundClass respondsToSelector:soundSel]) {
+                    id snd = ((id (*)(id, SEL, unsigned int))[soundClass methodForSelector:soundSel])(soundClass, soundSel, 1007);
+                    if (snd) {
+                        ((void (*)(id, SEL, id))[req methodForSelector:setSoundSel])(req, setSoundSel, snd);
+                    }
+                }
+            }
+
+            if (gBBServer) {
+                SEL pubLS = NSSelectorFromString(@"publishBulletin:destinations:alwaysToLockScreen:");
+                SEL pubPlain = NSSelectorFromString(@"publishBulletin:destinations:");
+                __unsafe_unretained dispatch_queue_t *queuePtr = (__unsafe_unretained dispatch_queue_t *)dlsym(RTLD_DEFAULT, "__BBServerQueue");
+                dispatch_queue_t bbQueue = (queuePtr && *queuePtr) ? *queuePtr : nil;
+                if ([gBBServer respondsToSelector:pubLS]) {
+                    void (^pubBlock)(void) = ^{
+                        ((void (*)(id, SEL, id, unsigned long long, BOOL))[gBBServer methodForSelector:pubLS])(
+                            gBBServer, pubLS, req, 15ULL, NO);
+                    };
+                    if (bbQueue) dispatch_async(bbQueue, pubBlock);
+                    else pubBlock();
+                    return;
+                }
+                if ([gBBServer respondsToSelector:pubPlain]) {
+                    void (^pubBlock)(void) = ^{
+                        ((void (*)(id, SEL, id, unsigned long long))[gBBServer methodForSelector:pubPlain])(
+                            gBBServer, pubPlain, req, 15ULL);
+                    };
+                    if (bbQueue) dispatch_async(bbQueue, pubBlock);
+                    else pubBlock();
+                    return;
+                }
+            }
+
+            if (bannerClass) {
+                id ctrl = nil;
+                if ([bannerClass respondsToSelector:@selector(sharedInstanceIfExists)]) {
+                    ctrl = [bannerClass sharedInstanceIfExists];
+                }
+                if (!ctrl && [bannerClass respondsToSelector:@selector(sharedInstance)]) {
+                    ctrl = [bannerClass sharedInstance];
+                }
+                if (ctrl) {
+                    SEL addSel3 = NSSelectorFromString(@"observer:addBulletin:forFeed:");
+                    SEL addSel5 = NSSelectorFromString(@"observer:addBulletin:forFeed:playLightsAndSirens:withReply:");
+                    if ([ctrl respondsToSelector:addSel3]) {
+                        ((void (*)(id, SEL, id, id, unsigned long long))[ctrl methodForSelector:addSel3])(ctrl, addSel3, nil, req, 2ULL);
+                        AudioServicesPlaySystemSound(1007);
+                        return;
+                    }
+                    if ([ctrl respondsToSelector:addSel5]) {
+                        ((void (*)(id, SEL, id, id, unsigned long long, BOOL, id))[ctrl methodForSelector:addSel5])(ctrl, addSel5, nil, req, 2ULL, YES, nil);
+                        AudioServicesPlaySystemSound(1007);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void PumpNextQueuedBanner(void);
+
+static void ScheduleQueuePumpAfter(NSTimeInterval delaySec) {
+    if (gIsPumpScheduled) return;
+    gIsPumpScheduled = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        gIsPumpScheduled = NO;
+        PumpNextQueuedBanner();
+    });
+}
+
+static void PumpNextQueuedBanner(void) {
+    if (imb_banner_queue_pending_count(&gBannerQueue) == 0) {
+        return;
+    }
+    uint64_t now = CurrentTimeMs();
+    imb_banner_item_t nextItem;
+    if (imb_banner_queue_on_ready_to_present(&gBannerQueue, now, &nextItem)) {
+        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"bot@local";
+        NSString *msg = [NSString stringWithUTF8String:nextItem.message] ?: @"";
+        TweakAppendLog([NSString stringWithFormat:@"Presenting queued bottom banner: %@", msg]);
+        PresentSystemBannerDirect(title, msg);
+        /* Failsafe auto-advance if SpringBoard dismissal hook doesn't fire within 4.5s */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gBannerQueue.is_presenting) {
+                imb_banner_queue_on_dismissed(&gBannerQueue, CurrentTimeMs(), 180);
+                PumpNextQueuedBanner();
+            }
+        });
+    } else {
+        ScheduleQueuePumpAfter(0.25);
+    }
+}
+
+static void EnqueueSequentialMessages(NSString *title, NSArray *messages, double intervalMs) {
+    if (!messages || messages.count == 0) return;
+    const char *cTitle = [title UTF8String] ?: "bot@local";
+    for (id obj in messages) {
+        if (![obj isKindOfClass:[NSString class]]) continue;
+        NSString *s = (NSString *)obj;
+        if (s.length == 0) continue;
+        imb_banner_queue_enqueue(&gBannerQueue, cTitle, [s UTF8String], intervalMs);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        PumpNextQueuedBanner();
+    });
+}
+
+static void TriggerStartSequenceWithDaemon(uint64_t expectedGeneration) {
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        EnsureDaemonRunning();
+        BOOL triggered = NO;
+        for (int attempt = 0; attempt < 25; attempt++) {
+            if (gToggleGeneration != expectedGeneration || !ReadToggleState()) {
+                return;
+            }
+            if (ProbeDaemonPort() && SendDaemonTriggerPost()) {
+                triggered = YES;
+                break;
+            }
+            if (attempt == 5 || attempt == 15) {
+                EnsureDaemonRunning();
+            }
+            usleep(60000);
+        }
+        if (!triggered && gToggleGeneration == expectedGeneration && ReadToggleState()) {
+            /* Daemon unreachable fallback: directly present sequential "hello" -> "你" -> "成功" */
+            TweakAppendLog(@"Daemon unreachable on trigger; using Tweak sequential fallback");
+            EnqueueSequentialMessages(@"bot@local", @[@"hello", @"你", @"成功"], 1200.0);
+        }
+    });
+}
+
+static void HandleBridgeToggle(id icon) {
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - gLastToggleAt < 0.25) {
+        return;
+    }
+    gLastToggleAt = now;
+
+    gDidInitializeFromDisk = YES;
+    gToggleGeneration++;
+    uint64_t currentState = ReadToggleState() ? 1 : 0;
+    uint64_t nextState = (currentState == 0) ? 1 : 0;
+
+    WriteDiskState(nextState);
+    if (gToggleToken != NOTIFY_TOKEN_INVALID) {
+        notify_set_state(gToggleToken, nextState);
+    }
+    notify_post(nextState != 0 ? kNotifyStart : kNotifyStop);
+    notify_post(kNotifyToggle);
+
+    AudioServicesPlaySystemSound(nextState != 0 ? 1104 : 1105);
+    if (icon) {
+        ReloadIconObject(icon);
+    } else {
+        ReloadBridgeIconFromModel();
+    }
+
+    if (nextState == 1) {
+        TriggerStartSequenceWithDaemon(gToggleGeneration);
+    } else {
+        imb_banner_queue_clear(&gBannerQueue);
+    }
+}
+
+/* ==================== Icon & Launch Hooks (No-UI Toggle) ==================== */
+
+static UIImage *hook_SBApplicationIcon_generateIconImage(id self, SEL _cmd, int type) {
+    UIImage *orig = orig_SBApplicationIcon_generateIconImage
+        ? orig_SBApplicationIcon_generateIconImage(self, _cmd, type)
+        : nil;
+    if (!IsBridgeIcon(self)) {
+        return orig;
+    }
+    return LoadMaskedIconImage(self, ReadToggleState(), orig);
+}
+
+static void hook_SBApplicationIcon_launchFromLocation(id self, SEL _cmd, int location) {
+    if (IsBridgeIcon(self)) {
+        HandleBridgeToggle(self);
+        return;
+    }
+    if (orig_SBApplicationIcon_launchFromLocation) {
+        orig_SBApplicationIcon_launchFromLocation(self, _cmd, location);
+    }
+}
+
+static void hook_SBApplicationIcon_launchFromLocationContext(id self, SEL _cmd, int location, id context) {
+    if (IsBridgeIcon(self)) {
+        HandleBridgeToggle(self);
+        return;
+    }
+    if (orig_SBApplicationIcon_launchFromLocationContext) {
+        orig_SBApplicationIcon_launchFromLocationContext(self, _cmd, location, context);
+    }
+}
+
+static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
+    if (IsBridgeIcon(self)) {
+        return nil;
+    }
+    return orig_SBApplicationIcon_badgeNumberOrString
+        ? orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)
+        : nil;
+}
+
+static void hook_SBIconController_iconTapped(id self, SEL _cmd, id iconView) {
+    BOOL editing = [self respondsToSelector:@selector(isEditing)] && [self isEditing];
+    if (!editing && iconView && [iconView respondsToSelector:@selector(icon)]) {
+        id icon = [iconView icon];
+        if (IsBridgeIcon(icon)) {
+            if ([iconView respondsToSelector:@selector(setHighlighted:)]) {
+                [iconView setHighlighted:NO];
+            }
+            HandleBridgeToggle(icon);
+            return;
+        }
+    }
+    if (orig_SBIconController_iconTapped) {
+        orig_SBIconController_iconTapped(self, _cmd, iconView);
+    }
+}
+
+static void hook_SBIconController_launchIcon(id self, SEL _cmd, id icon) {
+    if (IsBridgeIcon(icon)) {
+        HandleBridgeToggle(icon);
+        return;
+    }
+    if (orig_SBIconController_launchIcon) {
+        orig_SBIconController_launchIcon(self, _cmd, icon);
+    }
+}
+
+static void hook_SBUIController_activateApplicationAnimated(id self, SEL _cmd, id app) {
+    if (IsBridgeApplication(app)) {
+        HandleBridgeToggle(nil);
+        return;
+    }
+    if (orig_SBUIController_activateApplicationAnimated) {
+        orig_SBUIController_activateApplicationAnimated(self, _cmd, app);
+    }
+}
+
+/* ==================== Bottom Banner Hijack (SBBannerContainerView / VC) ==================== */
+
+static UIView *ExtractBannerSubview(UIView *container) {
+    if (!container) return nil;
+    if ([container respondsToSelector:@selector(bannerView)]) {
+        UIView *v = [container bannerView];
+        if ([v isKindOfClass:[UIView class]]) return v;
+    }
+    if ([container respondsToSelector:@selector(bannerContextView)]) {
+        id v = [container bannerContextView];
+        if ([v isKindOfClass:[UIView class]]) return (UIView *)v;
+    }
+    for (UIView *sub in container.subviews) {
+        NSString *clsName = NSStringFromClass([sub class]);
+        if ([clsName rangeOfString:@"Banner"].location != NSNotFound) {
+            return sub;
+        }
+    }
+    return container.subviews.firstObject;
+}
+
+static void ApplyBottomBannerLayout(UIView *container) {
+    if (!container) return;
+    gActiveBannerContainerView = container;
+
+    UIView *bannerView = ExtractBannerSubview(container);
+    if (!bannerView) return;
+
+    CGRect superBounds = container.bounds;
+    CGRect frame = bannerView.frame;
+    if (superBounds.size.height <= 0 || frame.size.height <= 0) return;
+
+    /* While an enter/exit UIView animation is actively interpolating, don't snap out from under it */
+    if (gBannerAnimating && gBannerPhase == IMB_BANNER_PHASE_PRESENTING) {
+        return;
+    }
+
+    imb_size_t cSize = { (double)superBounds.size.width, (double)superBounds.size.height };
+    imb_size_t bSize = { (double)frame.size.width, (double)frame.size.height };
+    imb_rect_t target = imb_banner_compute_shown_frame(cSize, bSize, &gBannerConfig);
+
+    if (gBannerPhase == IMB_BANNER_PHASE_DISMISSING || gBannerPhase == IMB_BANNER_PHASE_IDLE) {
+        target.y = imb_banner_target_y_for_phase(gBannerPhase, cSize, bSize.height, &gBannerConfig);
+    }
+
+    bannerView.frame = CGRectMake((CGFloat)target.x,
+                                  (CGFloat)target.y,
+                                  (CGFloat)target.width,
+                                  (CGFloat)target.height);
+}
+
+static void HandleKeyboardNotification(NSNotification *note, BOOL showing) {
+    NSDictionary *info = note.userInfo;
+    CGRect kbScreenFrame = CGRectZero;
+    if (info[UIKeyboardFrameEndUserInfoKey]) {
+        kbScreenFrame = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    }
+
+    UIView *container = gActiveBannerContainerView;
+    if (!showing || !container || CGRectIsEmpty(kbScreenFrame)) {
+        gBannerConfig.keyboard_height = showing ? (double)kbScreenFrame.size.height : 0.0;
+    } else {
+        CGRect kbInContainer = [container convertRect:kbScreenFrame fromView:nil];
+        imb_rect_t cRect = {
+            (double)container.bounds.origin.x,
+            (double)container.bounds.origin.y,
+            (double)container.bounds.size.width,
+            (double)container.bounds.size.height
+        };
+        imb_rect_t kRect = {
+            (double)kbInContainer.origin.x,
+            (double)kbInContainer.origin.y,
+            (double)kbInContainer.size.width,
+            (double)kbInContainer.size.height
+        };
+        gBannerConfig.keyboard_height = imb_banner_keyboard_overlap_height(cRect, kRect, YES);
+    }
+
+    if (container && gBannerPhase == IMB_BANNER_PHASE_SHOWN) {
+        NSTimeInterval dur = 0.25;
+        if (info[UIKeyboardAnimationDurationUserInfoKey]) {
+            dur = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+        }
+        [UIView animateWithDuration:dur animations:^{
+            ApplyBottomBannerLayout(container);
+        }];
+    }
+}
+
+static void EnsureKeyboardObserversInstalled(void) {
+    if (gKeyboardObserversInstalled) return;
+    gKeyboardObserversInstalled = YES;
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:UIKeyboardWillShowNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        HandleKeyboardNotification(note, YES);
+    }];
+    [nc addObserverForName:UIKeyboardWillHideNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        HandleKeyboardNotification(note, NO);
+    }];
+}
+
+static void AnimateBottomBannerOut(UIView *container, UIView *bannerView, BOOL fromCurrentY, void (^afterBlock)(void)) {
+    if (!container || !bannerView) {
+        if (afterBlock) afterBlock();
+        return;
+    }
+    gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
+    gBannerAnimating = YES;
+
+    imb_size_t cSize = { (double)container.bounds.size.width, (double)container.bounds.size.height };
+    imb_size_t bSize = { (double)bannerView.frame.size.width, (double)bannerView.frame.size.height };
+    double startY = 0.0, endY = 0.0;
+    imb_banner_compute_transition(cSize, bSize, &gBannerConfig, false, &startY, &endY);
+
+    [bannerView.layer removeAllAnimations];
+    if (!fromCurrentY) {
+        CGRect f = bannerView.frame;
+        f.origin.y = (CGFloat)startY;
+        bannerView.frame = f;
+    }
+
+    [UIView animateWithDuration:0.22
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
+                     animations:^{
+        CGRect f = bannerView.frame;
+        f.origin.y = (CGFloat)endY;
+        bannerView.frame = f;
+    } completion:^(BOOL finished) {
+        (void)finished;
+        CGRect f = bannerView.frame;
+        f.origin.y = (CGFloat)imb_banner_compute_hidden_y(cSize);
+        bannerView.frame = f;
+        gBannerAnimating = NO;
+        gBannerPhase = IMB_BANNER_PHASE_IDLE;
+        imb_banner_queue_on_dismissed(&gBannerQueue, CurrentTimeMs(), 180);
+        PumpNextQueuedBanner();
+        if (afterBlock) afterBlock();
+    }];
+}
+
+static void DismissActiveBannerFromController(id controllerOrView, UIView *container, UIView *bannerView) {
+    gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
+    CGFloat currentY = bannerView ? bannerView.frame.origin.y : 0.0f;
+
+    if (controllerOrView) {
+        if ([controllerOrView respondsToSelector:@selector(dismissBannerViewWithReason:completion:)]) {
+            [controllerOrView dismissBannerViewWithReason:1 completion:nil];
+            if (bannerView) {
+                CGRect f = bannerView.frame;
+                f.origin.y = currentY;
+                bannerView.frame = f;
+                AnimateBottomBannerOut(container, bannerView, YES, nil);
+            }
+            return;
+        }
+        if ([controllerOrView respondsToSelector:@selector(_tryToDismissWithAnimation:reason:)]) {
+            [controllerOrView _tryToDismissWithAnimation:YES reason:1];
+            if (bannerView) {
+                CGRect f = bannerView.frame;
+                f.origin.y = currentY;
+                bannerView.frame = f;
+                AnimateBottomBannerOut(container, bannerView, YES, nil);
+            }
+            return;
+        }
+    }
+
+    AnimateBottomBannerOut(container, bannerView, YES, nil);
+    Class bannerCtrlCls = objc_getClass("SBBulletinBannerController");
+    if (bannerCtrlCls && [bannerCtrlCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+        id ctrl = [bannerCtrlCls sharedInstanceIfExists];
+        if (ctrl && [ctrl respondsToSelector:@selector(_dismissBanner:withReason:)]) {
+            [ctrl _dismissBanner:nil withReason:1];
+        }
+    }
+}
+
+static BOOL ProcessBottomBannerPan(id selfObj, UIPanGestureRecognizer *pan) {
+    if (![pan isKindOfClass:[UIPanGestureRecognizer class]]) {
+        return NO;
+    }
+    UIView *container = [selfObj isKindOfClass:[UIView class]]
+        ? (UIView *)selfObj
+        : ([selfObj isKindOfClass:[UIViewController class]] ? [(UIViewController *)selfObj view] : gActiveBannerContainerView);
+    if (!container) return NO;
+    UIView *bannerView = ExtractBannerSubview(container);
+    if (!bannerView) return NO;
+
+    CGPoint translation = [pan translationInView:container];
+    CGPoint velocity = [pan velocityInView:container];
+    imb_size_t cSize = { (double)container.bounds.size.width, (double)container.bounds.size.height };
+    double shownY = imb_banner_compute_shown_y(cSize, (double)bannerView.frame.size.height, &gBannerConfig);
+
+    if (pan.state == UIGestureRecognizerStateChanged) {
+        CGRect f = bannerView.frame;
+        f.origin.y = (CGFloat)imb_banner_clamp_drag_y(shownY, (double)translation.y);
+        bannerView.frame = f;
+        return YES;
+    }
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        if (imb_banner_should_dismiss_for_pan((double)translation.y,
+                                              (double)velocity.y,
+                                              gBannerConfig.dismiss_swipe_threshold)) {
+            DismissActiveBannerFromController(selfObj, container, bannerView);
+        } else {
+            [UIView animateWithDuration:0.20 animations:^{
+                CGRect f = bannerView.frame;
+                f.origin.y = (CGFloat)shownY;
+                bannerView.frame = f;
+            }];
+        }
+        return YES;
+    }
+    return YES;
+}
+
+static void hook_SBBannerContainerView_layoutSubviews(id self, SEL _cmd) {
+    if (orig_SBBannerContainerView_layoutSubviews) {
+        orig_SBBannerContainerView_layoutSubviews(self, _cmd);
+    }
+    ApplyBottomBannerLayout((UIView *)self);
+}
+
+static void hook_SBBannerContainerView_handlePanGesture(id self, SEL _cmd, id pan) {
+    if (ProcessBottomBannerPan(self, (UIPanGestureRecognizer *)pan)) {
+        return;
+    }
+    if (orig_SBBannerContainerView_handlePanGesture) {
+        orig_SBBannerContainerView_handlePanGesture(self, _cmd, pan);
+    }
+}
+
+static void hook_SBBannerContainerView_handlePan(id self, SEL _cmd, id pan) {
+    if (ProcessBottomBannerPan(self, (UIPanGestureRecognizer *)pan)) {
+        return;
+    }
+    if (orig_SBBannerContainerView_handlePan) {
+        orig_SBBannerContainerView_handlePan(self, _cmd, pan);
+    }
+}
+
+static void hook_SBBannerContainerVC_viewDidLoad(id self, SEL _cmd) {
+    if (orig_SBBannerContainerVC_viewDidLoad) {
+        orig_SBBannerContainerVC_viewDidLoad(self, _cmd);
+    }
+    gActiveBannerViewController = (UIViewController *)self;
+    EnsureKeyboardObserversInstalled();
+}
+
+static void AnimateSlideInFromBottom(UIView *container, UIView *bannerView) {
+    if (!container || !bannerView) return;
+    gActiveBannerContainerView = container;
+
+    imb_size_t cSize = { (double)container.bounds.size.width, (double)container.bounds.size.height };
+    imb_size_t bSize = { (double)bannerView.frame.size.width, (double)bannerView.frame.size.height };
+    imb_rect_t targetFrame = imb_banner_compute_shown_frame(cSize, bSize, &gBannerConfig);
+    double startY = imb_banner_compute_hidden_y(cSize);
+
+    gBannerPhase = IMB_BANNER_PHASE_PRESENTING;
+    gBannerAnimating = YES;
+
+    [bannerView.layer removeAllAnimations];
+    [UIView performWithoutAnimation:^{
+        bannerView.frame = CGRectMake((CGFloat)targetFrame.x,
+                                      (CGFloat)startY,
+                                      (CGFloat)targetFrame.width,
+                                      (CGFloat)targetFrame.height);
+    }];
+
+    [UIView animateWithDuration:0.28
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        bannerView.frame = CGRectMake((CGFloat)targetFrame.x,
+                                      (CGFloat)targetFrame.y,
+                                      (CGFloat)targetFrame.width,
+                                      (CGFloat)targetFrame.height);
+    } completion:^(BOOL finished) {
+        (void)finished;
+        gBannerAnimating = NO;
+        if (gBannerPhase == IMB_BANNER_PHASE_PRESENTING) {
+            gBannerPhase = IMB_BANNER_PHASE_SHOWN;
+            ApplyBottomBannerLayout(container);
+        }
+    }];
+}
+
+static void PrepareSlideInFromBottom(UIViewController *vc) {
+    if (!vc || !vc.view) return;
+    gActiveBannerViewController = vc;
+    UIView *bannerView = ExtractBannerSubview(vc.view);
+    if (!bannerView) return;
+    AnimateSlideInFromBottom(vc.view, bannerView);
+}
+
+static void hook_SBBannerContainerVC_viewWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (orig_SBBannerContainerVC_viewWillAppear) {
+        orig_SBBannerContainerVC_viewWillAppear(self, _cmd, animated);
+    }
+    PrepareSlideInFromBottom((UIViewController *)self);
+}
+
+static void hook_SBBannerContainerVC_viewDidAppear(id self, SEL _cmd, BOOL animated) {
+    if (orig_SBBannerContainerVC_viewDidAppear) {
+        orig_SBBannerContainerVC_viewDidAppear(self, _cmd, animated);
+    }
+    if (!gBannerAnimating) {
+        gBannerPhase = IMB_BANNER_PHASE_SHOWN;
+        ApplyBottomBannerLayout([(UIViewController *)self view]);
+    }
+}
+
+static void hook_SBBannerContainerVC_viewDidLayoutSubviews(id self, SEL _cmd) {
+    if (orig_SBBannerContainerVC_viewDidLayoutSubviews) {
+        orig_SBBannerContainerVC_viewDidLayoutSubviews(self, _cmd);
+    }
+    ApplyBottomBannerLayout([(UIViewController *)self view]);
+}
+
+static void hook_SBBannerContainerVC_willAnimateRotation(id self, SEL _cmd, UIInterfaceOrientation orientation, NSTimeInterval duration) {
+    if (orig_SBBannerContainerVC_willAnimateRotation) {
+        orig_SBBannerContainerVC_willAnimateRotation(self, _cmd, orientation, duration);
+    }
+    ApplyBottomBannerLayout([(UIViewController *)self view]);
+}
+
+static void hook_SBBannerContainerVC_handleBannerPan(id self, SEL _cmd, id pan) {
+    if (ProcessBottomBannerPan(self, (UIPanGestureRecognizer *)pan)) {
+        return;
+    }
+    if (orig_SBBannerContainerVC_handleBannerPan) {
+        orig_SBBannerContainerVC_handleBannerPan(self, _cmd, pan);
+    }
+}
+
+static void hook_SBBannerContainerVC_handlePan(id self, SEL _cmd, id pan) {
+    if (ProcessBottomBannerPan(self, (UIPanGestureRecognizer *)pan)) {
+        return;
+    }
+    if (orig_SBBannerContainerVC_handlePan) {
+        orig_SBBannerContainerVC_handlePan(self, _cmd, pan);
+    }
+}
+
+static void hook_SBBannerContainerVC_presentBannerView(id self, SEL _cmd, id bannerView, id completion) {
+    UIViewController *vc = (UIViewController *)self;
+    gBannerPhase = IMB_BANNER_PHASE_PRESENTING;
+    gBannerAnimating = YES;
+    if (orig_SBBannerContainerVC_presentBannerView) {
+        orig_SBBannerContainerVC_presentBannerView(self, _cmd, bannerView, completion);
+    }
+    UIView *bv = [bannerView isKindOfClass:[UIView class]] ? (UIView *)bannerView : ExtractBannerSubview(vc.view);
+    if (vc.view && bv) {
+        AnimateSlideInFromBottom(vc.view, bv);
+    } else {
+        gBannerAnimating = NO;
+        gBannerPhase = IMB_BANNER_PHASE_SHOWN;
+    }
+}
+
+static void hook_SBBannerContainerVC_dismissBannerWithReason(id self, SEL _cmd, NSInteger reason, id completion) {
+    UIViewController *vc = (UIViewController *)self;
+    UIView *bv = vc.view ? ExtractBannerSubview(vc.view) : nil;
+    gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
+    CGFloat currentY = bv ? bv.frame.origin.y : 0.0f;
+
+    if (orig_SBBannerContainerVC_dismissBannerWithReason) {
+        orig_SBBannerContainerVC_dismissBannerWithReason(self, _cmd, reason, completion);
+    }
+
+    if (vc.view && bv) {
+        BOOL preserveCurrentY = (currentY > 0.0f);
+        if (preserveCurrentY) {
+            CGRect f = bv.frame;
+            f.origin.y = currentY;
+            bv.frame = f;
+        }
+        AnimateBottomBannerOut(vc.view, bv, preserveCurrentY, nil);
+    } else {
+        gBannerAnimating = NO;
+        gBannerPhase = IMB_BANNER_PHASE_IDLE;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            imb_banner_queue_on_dismissed(&gBannerQueue, CurrentTimeMs(), 180);
+            PumpNextQueuedBanner();
+        });
+    }
+}
+
+static void hook_SBBannerContainerVC_tryToDismiss(id self, SEL _cmd, BOOL animated, NSInteger reason) {
+    UIViewController *vc = (UIViewController *)self;
+    UIView *bv = vc.view ? ExtractBannerSubview(vc.view) : nil;
+    gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
+    CGFloat currentY = bv ? bv.frame.origin.y : 0.0f;
+
+    if (orig_SBBannerContainerVC_tryToDismiss) {
+        orig_SBBannerContainerVC_tryToDismiss(self, _cmd, animated, reason);
+    }
+
+    if (vc.view && bv) {
+        BOOL preserveCurrentY = (currentY > 0.0f);
+        if (preserveCurrentY) {
+            CGRect f = bv.frame;
+            f.origin.y = currentY;
+            bv.frame = f;
+        }
+        AnimateBottomBannerOut(vc.view, bv, preserveCurrentY, nil);
+    } else {
+        gBannerAnimating = NO;
+        gBannerPhase = IMB_BANNER_PHASE_IDLE;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            imb_banner_queue_on_dismissed(&gBannerQueue, CurrentTimeMs(), 180);
+            PumpNextQueuedBanner();
+        });
+    }
+}
+
+static void hook_SBBulletinBannerController_dismissBanner(id self, SEL _cmd, id banner, NSInteger reason) {
+    gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
+    if (orig_SBBulletinBannerController_dismissBanner) {
+        orig_SBBulletinBannerController_dismissBanner(self, _cmd, banner, reason);
+    }
+    UIView *container = gActiveBannerContainerView;
+    UIView *bv = container ? ExtractBannerSubview(container) : nil;
+    if (container && bv && !gBannerAnimating) {
+        AnimateBottomBannerOut(container, bv, YES, nil);
+    } else if (!bv) {
+        gBannerPhase = IMB_BANNER_PHASE_IDLE;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            imb_banner_queue_on_dismissed(&gBannerQueue, CurrentTimeMs(), 180);
+            PumpNextQueuedBanner();
+        });
+    }
+}
+
+/* ==================== BulletinBoard Plugin Registration ==================== */
+
+static void EnsureBulletinDataProviderRegistered(void) {
+    if (IsBulletinPluginActive()) {
+        gDidAttemptManualBBReg = YES;
+        return;
+    }
+    if (gDidAttemptManualBBReg) {
+        return;
+    }
+    if (!gBBLocalStore && !gBBServer) {
+        return;
+    }
+    gDidAttemptManualBBReg = YES;
+
+    if (!gRegisteredDataProvider) {
+        NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/MessageBulletin.bundle";
+        NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
+        if (!bundle) {
+            TweakAppendLog(@"MessageBulletin.bundle not found on disk");
+            return;
+        }
+        NSError *loadErr = nil;
+        if (![bundle isLoaded] && ![bundle loadAndReturnError:&loadErr]) {
+            TweakAppendLog([NSString stringWithFormat:@"Failed to load MessageBulletin.bundle: %@",
+                            loadErr.localizedDescription ?: @"unknown"]);
+            return;
+        }
+        Class dpClass = objc_getClass("MessageBulletinDataProvider");
+        if (!dpClass) {
+            TweakAppendLog(@"MessageBulletinDataProvider class missing after bundle load");
+            return;
+        }
+        gRegisteredDataProvider = [[dpClass alloc] init];
+        if (!gRegisteredDataProvider) {
+            TweakAppendLog(@"Failed to instantiate MessageBulletinDataProvider");
+            return;
+        }
+    }
+
+    if (gBBLocalStore) {
+        SEL addMigSel = NSSelectorFromString(@"addDataProvider:performMigration:");
+        SEL addSel = NSSelectorFromString(@"addDataProvider:");
+        if ([gBBLocalStore respondsToSelector:addMigSel]) {
+            ((void (*)(id, SEL, id, BOOL))[gBBLocalStore methodForSelector:addMigSel])(
+                gBBLocalStore, addMigSel, gRegisteredDataProvider, NO);
+            TweakAppendLog(@"Registered MessageBulletinDataProvider via BBLocalDataProviderStore");
+            return;
+        }
+        if ([gBBLocalStore respondsToSelector:addSel]) {
+            ((void (*)(id, SEL, id))[gBBLocalStore methodForSelector:addSel])(
+                gBBLocalStore, addSel, gRegisteredDataProvider);
+            TweakAppendLog(@"Registered MessageBulletinDataProvider via BBLocalDataProviderStore (addDataProvider:)");
+            return;
+        }
+    }
+
+    if (gBBServer) {
+        SEL addSrvSel = NSSelectorFromString(@"_addDataProvider:sortSectionsNow:");
+        if ([gBBServer respondsToSelector:addSrvSel]) {
+            __unsafe_unretained dispatch_queue_t *queuePtr = (__unsafe_unretained dispatch_queue_t *)dlsym(RTLD_DEFAULT, "__BBServerQueue");
+            dispatch_queue_t bbQueue = (queuePtr && *queuePtr) ? *queuePtr : nil;
+            void (^regBlock)(void) = ^{
+                ((void (*)(id, SEL, id, BOOL))[gBBServer methodForSelector:addSrvSel])(
+                    gBBServer, addSrvSel, gRegisteredDataProvider, YES);
+                TweakAppendLog(@"Registered MessageBulletinDataProvider via BBServer");
+            };
+            if (bbQueue) dispatch_async(bbQueue, regBlock);
+            else regBlock();
+            return;
+        }
+    }
+}
+
+static id hook_BBServer_init(id self, SEL _cmd) {
+    id res = orig_BBServer_init ? orig_BBServer_init(self, _cmd) : self;
+    if (res) gBBServer = res;
+    return res;
+}
+
+static void hook_BBServer_loadAllPlugins(id self, SEL _cmd) {
+    gBBServer = self;
+    if (orig_BBServer_loadAllPlugins) orig_BBServer_loadAllPlugins(self, _cmd);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        EnsureBulletinDataProviderRegistered();
+    });
+}
+
+static id hook_BBLocalStore_initWithDelegateQueue(id self, SEL _cmd, id delegate, id queue) {
+    id res = orig_BBLocalStore_initWithDelegateQueue
+        ? orig_BBLocalStore_initWithDelegateQueue(self, _cmd, delegate, queue)
+        : self;
+    if (res) gBBLocalStore = res;
+    return res;
+}
+
+static void hook_BBLocalStore_loadAll(id self, SEL _cmd) {
+    gBBLocalStore = self;
+    if (orig_BBLocalStore_loadAll) orig_BBLocalStore_loadAll(self, _cmd);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        EnsureBulletinDataProviderRegistered();
+    });
+}
+
+static void InstallHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *origOut) {
+    if (!cls || !sel || !hookImp) return;
+    if (class_getInstanceMethod(cls, sel)) {
+        MSHookMessageEx(cls, sel, hookImp, origOut);
+    }
+}
+
+__attribute__((constructor))
+static void ImagentBridgeTweakInit(void) {
+    NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
+    if (!bundleId || ![bundleId isEqualToString:@"com.apple.springboard"]) {
+        return;
+    }
+
+    imb_banner_config_init(&gBannerConfig);
+    imb_banner_queue_init(&gBannerQueue);
+
+    if (notify_register_check(kNotifyTweakActive, &gTweakActiveToken) == NOTIFY_STATUS_OK) {
+        notify_set_state(gTweakActiveToken, 1);
+    }
+    notify_register_check(kNotifyToggle, &gToggleToken);
+    notify_register_check(kNotifyStateSync, &gStateSyncToken);
+
+    notify_register_dispatch(kNotifyStateSync, &gStateWatchToken, dispatch_get_main_queue(), ^(int token) {
+        uint64_t syncVal = 0;
+        if (notify_get_state(token, &syncVal) == NOTIFY_STATUS_OK && gToggleToken != NOTIFY_TOKEN_INVALID) {
+            gDidInitializeFromDisk = YES;
+            notify_set_state(gToggleToken, syncVal != 0 ? 1 : 0);
+        }
+        ReloadBridgeIconFromModel();
+    });
+
+    notify_register_dispatch(kNotifyToggle, &gToggleWatchToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token;
+        ReloadBridgeIconFromModel();
+    });
+
+    notify_register_dispatch(kNotifyBulletinSignal, &gNotifyWatchToken, dispatch_get_main_queue(), ^(int token) {
+        (void)token;
+        if (IsBulletinPluginActive()) {
+            return;
+        }
+        NSString *plistPath = GetNotifyPlistPath();
+        NSDictionary *payload = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+        unlink([plistPath UTF8String]);
+        if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
+
+        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"bot@local";
+        double intervalMs = [payload[@"interval_ms"] respondsToSelector:@selector(doubleValue)]
+            ? [payload[@"interval_ms"] doubleValue] : 1200.0;
+
+        if ([payload[@"messages"] isKindOfClass:[NSArray class]]) {
+            EnqueueSequentialMessages(title, (NSArray *)payload[@"messages"], intervalMs);
+        } else if ([payload[@"message"] isKindOfClass:[NSString class]]) {
+            NSString *msg = payload[@"message"];
+            if (msg.length > 0) {
+                EnqueueSequentialMessages(title, @[msg], intervalMs);
+            }
+        }
+    });
+
+    dlopen("/System/Library/PrivateFrameworks/BulletinBoard.framework/BulletinBoard", RTLD_LAZY);
+    Class bbServerClass = objc_getClass("BBServer");
+    if (bbServerClass) {
+        InstallHookIfPresent(bbServerClass, @selector(init), (IMP)hook_BBServer_init, (IMP *)&orig_BBServer_init);
+        InstallHookIfPresent(bbServerClass, NSSelectorFromString(@"_loadAllDataProviderPluginBundles"),
+                             (IMP)hook_BBServer_loadAllPlugins, (IMP *)&orig_BBServer_loadAllPlugins);
+    }
+
+    Class bbLocalStoreClass = objc_getClass("BBLocalDataProviderStore");
+    if (bbLocalStoreClass) {
+        InstallHookIfPresent(bbLocalStoreClass, NSSelectorFromString(@"initWithDelegate:queue:"),
+                             (IMP)hook_BBLocalStore_initWithDelegateQueue, (IMP *)&orig_BBLocalStore_initWithDelegateQueue);
+        InstallHookIfPresent(bbLocalStoreClass, NSSelectorFromString(@"loadAllDataProviders"),
+                             (IMP)hook_BBLocalStore_loadAll, (IMP *)&orig_BBLocalStore_loadAll);
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        EnsureBulletinDataProviderRegistered();
+    });
+
+    /* Icon & App Launch Hooks */
+    Class iconClass = objc_getClass("SBApplicationIcon");
+    if (iconClass) {
+        InstallHookIfPresent(iconClass, @selector(generateIconImage:),
+                             (IMP)hook_SBApplicationIcon_generateIconImage, (IMP *)&orig_SBApplicationIcon_generateIconImage);
+        InstallHookIfPresent(iconClass, @selector(launchFromLocation:),
+                             (IMP)hook_SBApplicationIcon_launchFromLocation, (IMP *)&orig_SBApplicationIcon_launchFromLocation);
+        InstallHookIfPresent(iconClass, @selector(launchFromLocation:context:),
+                             (IMP)hook_SBApplicationIcon_launchFromLocationContext, (IMP *)&orig_SBApplicationIcon_launchFromLocationContext);
+        InstallHookIfPresent(iconClass, @selector(badgeNumberOrString),
+                             (IMP)hook_SBApplicationIcon_badgeNumberOrString, (IMP *)&orig_SBApplicationIcon_badgeNumberOrString);
+    }
+
+    Class iconControllerClass = objc_getClass("SBIconController");
+    if (iconControllerClass) {
+        InstallHookIfPresent(iconControllerClass, @selector(iconTapped:),
+                             (IMP)hook_SBIconController_iconTapped, (IMP *)&orig_SBIconController_iconTapped);
+        InstallHookIfPresent(iconControllerClass, @selector(_launchIcon:),
+                             (IMP)hook_SBIconController_launchIcon, (IMP *)&orig_SBIconController_launchIcon);
+    }
+
+    Class uiControllerClass = objc_getClass("SBUIController");
+    if (uiControllerClass) {
+        InstallHookIfPresent(uiControllerClass, @selector(activateApplicationAnimated:),
+                             (IMP)hook_SBUIController_activateApplicationAnimated, (IMP *)&orig_SBUIController_activateApplicationAnimated);
+    }
+
+    /* Bottom Banner Hooks */
+    Class bannerViewCls = objc_getClass("SBBannerContainerView");
+    if (bannerViewCls) {
+        InstallHookIfPresent(bannerViewCls, @selector(layoutSubviews),
+                             (IMP)hook_SBBannerContainerView_layoutSubviews, (IMP *)&orig_SBBannerContainerView_layoutSubviews);
+        InstallHookIfPresent(bannerViewCls, NSSelectorFromString(@"_handlePanGesture:"),
+                             (IMP)hook_SBBannerContainerView_handlePanGesture, (IMP *)&orig_SBBannerContainerView_handlePanGesture);
+        InstallHookIfPresent(bannerViewCls, NSSelectorFromString(@"handlePan:"),
+                             (IMP)hook_SBBannerContainerView_handlePan, (IMP *)&orig_SBBannerContainerView_handlePan);
+    }
+
+    Class bannerVCCls = objc_getClass("SBBannerContainerViewController");
+    if (bannerVCCls) {
+        InstallHookIfPresent(bannerVCCls, @selector(viewDidLoad),
+                             (IMP)hook_SBBannerContainerVC_viewDidLoad, (IMP *)&orig_SBBannerContainerVC_viewDidLoad);
+        InstallHookIfPresent(bannerVCCls, @selector(viewWillAppear:),
+                             (IMP)hook_SBBannerContainerVC_viewWillAppear, (IMP *)&orig_SBBannerContainerVC_viewWillAppear);
+        InstallHookIfPresent(bannerVCCls, @selector(viewDidAppear:),
+                             (IMP)hook_SBBannerContainerVC_viewDidAppear, (IMP *)&orig_SBBannerContainerVC_viewDidAppear);
+        InstallHookIfPresent(bannerVCCls, @selector(viewDidLayoutSubviews),
+                             (IMP)hook_SBBannerContainerVC_viewDidLayoutSubviews, (IMP *)&orig_SBBannerContainerVC_viewDidLayoutSubviews);
+        InstallHookIfPresent(bannerVCCls, @selector(willAnimateRotationToInterfaceOrientation:duration:),
+                             (IMP)hook_SBBannerContainerVC_willAnimateRotation, (IMP *)&orig_SBBannerContainerVC_willAnimateRotation);
+        InstallHookIfPresent(bannerVCCls, NSSelectorFromString(@"_handleBannerViewPanGesture:"),
+                             (IMP)hook_SBBannerContainerVC_handleBannerPan, (IMP *)&orig_SBBannerContainerVC_handleBannerPan);
+        InstallHookIfPresent(bannerVCCls, NSSelectorFromString(@"handlePan:"),
+                             (IMP)hook_SBBannerContainerVC_handlePan, (IMP *)&orig_SBBannerContainerVC_handlePan);
+        InstallHookIfPresent(bannerVCCls, NSSelectorFromString(@"presentBannerView:completion:"),
+                             (IMP)hook_SBBannerContainerVC_presentBannerView, (IMP *)&orig_SBBannerContainerVC_presentBannerView);
+        InstallHookIfPresent(bannerVCCls, NSSelectorFromString(@"dismissBannerViewWithReason:completion:"),
+                             (IMP)hook_SBBannerContainerVC_dismissBannerWithReason, (IMP *)&orig_SBBannerContainerVC_dismissBannerWithReason);
+        InstallHookIfPresent(bannerVCCls, NSSelectorFromString(@"_tryToDismissWithAnimation:reason:"),
+                             (IMP)hook_SBBannerContainerVC_tryToDismiss, (IMP *)&orig_SBBannerContainerVC_tryToDismiss);
+    }
+
+    Class bannerCtrlCls = objc_getClass("SBBulletinBannerController");
+    if (bannerCtrlCls) {
+        InstallHookIfPresent(bannerCtrlCls, NSSelectorFromString(@"_dismissBanner:withReason:"),
+                             (IMP)hook_SBBulletinBannerController_dismissBanner, (IMP *)&orig_SBBulletinBannerController_dismissBanner);
+    }
+}

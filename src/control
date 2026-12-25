@@ -1,0 +1,9 @@
+Package: com.local.imagentbridge
+Name: ImagentBridge
+Depends: mobilesubstrate
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Headless iOS 7 iPad Air iMessage activation bridge, bottom banner hijack, and sequential bulletin daemon.
+Maintainer: ImagentBridge
+Author: ImagentBridge
+Section: Tweaks
