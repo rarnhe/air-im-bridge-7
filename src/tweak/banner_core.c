@@ -80,6 +80,24 @@ void imb_banner_compute_transition(imb_size_t container_bounds_size,
     }
 }
 
+imb_rect_t imb_banner_remap_top_frame_to_bottom(imb_rect_t proposed,
+                                                imb_size_t container_size,
+                                                const imb_banner_config_t *cfg) {
+    imb_rect_t out = proposed;
+    if (container_size.height <= 0.0 || proposed.height <= 0.0) {
+        return out;
+    }
+    double shown_y = imb_banner_compute_shown_y(container_size, proposed.height, cfg);
+    if (proposed.y < 0.0) {
+        out.y = imb_banner_compute_hidden_y(container_size);
+    } else if (proposed.y < container_size.height * 0.5) {
+        out.y = shown_y;
+    } else if (proposed.y < shown_y - proposed.height * 0.5) {
+        out.y = imb_banner_compute_hidden_y(container_size);
+    }
+    return out;
+}
+
 double imb_banner_keyboard_overlap_height(imb_rect_t container_bounds,
                                           imb_rect_t keyboard_frame_in_container,
                                           bool is_showing) {

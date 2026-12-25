@@ -947,19 +947,6 @@ static void emit_log(mb_daemon_ctx_t *ctx, const char *fmt, ...) {
 }
 
 static void default_posix_deliver(mb_daemon_ctx_t *ctx, const mb_delivery_job_t *job) {
-    if (job->type == MB_JOB_SEQUENCE) {
-        struct timeval tv;
-        gettimeofday(&tv, NULL);
-        double ts = (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
-        (void)mb_write_notify_plist(
-            ctx->notify_plist_path,
-            MB_BOT_ADDRESS,
-            job->text,
-            job->sender,
-            job->seq_index,
-            ts);
-    }
-
     char payload[2048];
     int plen = mb_build_inject_payload(job->sender, job->text, payload, sizeof(payload));
     if (plen > 0) {
@@ -1241,12 +1228,20 @@ int mb_daemon_handle_toggle_sync(mb_daemon_ctx_t *ctx, int target_state) {
     return 0;
 }
 
-static int is_bot_recipient(const char *recipient) {
+static int normalize_local_recipient(const char *recipient, char *out_sender, size_t out_cap) {
+    if (out_sender && out_cap > 0) {
+        snprintf(out_sender, out_cap, "%s", MB_BOT_ADDRESS);
+    }
     if (!recipient || recipient[0] == '\0') {
         return 1; /* omitted recipient defaults to bot@local */
     }
+
     const char *p = recipient;
     while (*p != '\0' && isspace((unsigned char)*p)) p++;
+    if (*p == '\0') {
+        return 1;
+    }
+
     const char *last_semi = strrchr(p, ';');
     if (last_semi && last_semi[1] != '\0') {
         p = last_semi + 1;
@@ -1254,11 +1249,45 @@ static int is_bot_recipient(const char *recipient) {
         p += 7;
     } else if (ascii_strncasecmp(p, "imessage:", 9) == 0) {
         p += 9;
+    } else if (ascii_strncasecmp(p, "sms:", 4) == 0) {
+        p += 4;
     }
+
+    while (*p != '\0' && isspace((unsigned char)*p)) p++;
     size_t len = strlen(p);
     while (len > 0 && isspace((unsigned char)p[len - 1])) len--;
+    if (len == 0) {
+        return 1;
+    }
+
+    int is_local = 0;
     size_t bot_len = strlen(MB_BOT_ADDRESS);
-    return (len == bot_len && ascii_strncasecmp(p, MB_BOT_ADDRESS, bot_len) == 0) ? 1 : 0;
+    if (len == bot_len && ascii_strncasecmp(p, MB_BOT_ADDRESS, bot_len) == 0) {
+        is_local = 1;
+    } else if (len > 6 && ascii_strncasecmp(p + len - 6, "@local", 6) == 0) {
+        is_local = 1;
+    } else if (len > 6 && ascii_strncasecmp(p, "local:", 6) == 0) {
+        is_local = 1;
+    } else if (len == 3 && ascii_strncasecmp(p, "bot", 3) == 0) {
+        is_local = 1;
+    } else if (len == 14 && ascii_strncasecmp(p, "imagent-bridge", 14) == 0) {
+        is_local = 1;
+    }
+
+    if (!is_local) {
+        return 0;
+    }
+
+    if (out_sender && out_cap > 0) {
+        if (len == bot_len && ascii_strncasecmp(p, MB_BOT_ADDRESS, bot_len) == 0) {
+            snprintf(out_sender, out_cap, "%s", MB_BOT_ADDRESS);
+        } else {
+            size_t copy_len = (len < out_cap - 1) ? len : (out_cap - 1);
+            memcpy(out_sender, p, copy_len);
+            out_sender[copy_len] = '\0';
+        }
+    }
+    return 1;
 }
 
 int mb_daemon_enqueue_uplink_reply(mb_daemon_ctx_t *ctx,
@@ -1269,7 +1298,10 @@ int mb_daemon_enqueue_uplink_reply(mb_daemon_ctx_t *ctx,
     if (!ctx || !text || text[0] == '\0') {
         return -1;
     }
-    if (!is_bot_recipient(recipient)) {
+    char normalized_sender[128];
+    if (!normalize_local_recipient(recipient, normalized_sender, sizeof(normalized_sender))) {
+        emit_log(ctx, "Uplink ignored non-local recipient '%s' (text_len=%zu)",
+                 recipient ? recipient : "", strlen(text));
         return 1; /* ignored non-bot recipient */
     }
 
@@ -1284,7 +1316,7 @@ int mb_daemon_enqueue_uplink_reply(mb_daemon_ctx_t *ctx,
     mb_delivery_job_t job;
     memset(&job, 0, sizeof(job));
     job.type = MB_JOB_DOWNLINK;
-    snprintf(job.sender, sizeof(job.sender), "%s", MB_BOT_ADDRESS);
+    snprintf(job.sender, sizeof(job.sender), "%s", normalized_sender);
     snprintf(job.text, sizeof(job.text), "%s", reply_buf);
     job.seq_index = 0;
     job.delay_before_ms = 0;
@@ -1297,10 +1329,11 @@ int mb_daemon_enqueue_uplink_reply(mb_daemon_ctx_t *ctx,
     pthread_mutex_unlock(&ctx->mu);
 
     if (pushed != 0) {
-        emit_log(ctx, "Uplink reply dropped: queue full");
+        emit_log(ctx, "Uplink reply dropped: queue full (sender=%s)", normalized_sender);
         return -1;
     }
-    emit_log(ctx, "Uplink from %s: '%s' -> queued downlink reply", MB_BOT_ADDRESS, text);
+    emit_log(ctx, "Uplink from %s (raw='%s'): '%s' -> queued downlink reply",
+             normalized_sender, recipient ? recipient : "", text);
     return 0;
 }
 
@@ -1365,6 +1398,7 @@ void mb_daemon_handle_http_request(mb_daemon_ctx_t *ctx,
 
     if (route == MB_ROUTE_UPLINK) {
         if (!body || body_len == 0) {
+            emit_log(ctx, "Uplink rejected: empty_body");
             set_json_response(out_resp, 400, "{\"ok\":false,\"error\":\"empty_body\"}");
             return;
         }
@@ -1375,10 +1409,20 @@ void mb_daemon_handle_http_request(mb_daemon_ctx_t *ctx,
             trc = mb_json_extract_string(body, body_len, "message", text, sizeof(text));
         }
         if (trc != 0 || text[0] == '\0') {
+            emit_log(ctx, "Uplink rejected: invalid_json_or_missing_text (body_len=%zu)", body_len);
             set_json_response(out_resp, 400, "{\"ok\":false,\"error\":\"invalid_json_or_missing_text\"}");
             return;
         }
-        (void)mb_json_extract_string(body, body_len, "recipient", recipient, sizeof(recipient));
+        if (mb_json_extract_string(body, body_len, "recipient", recipient, sizeof(recipient)) != 0 ||
+            recipient[0] == '\0') {
+            if (mb_json_extract_string(body, body_len, "chat_guid", recipient, sizeof(recipient)) != 0 ||
+                recipient[0] == '\0') {
+                if (mb_json_extract_string(body, body_len, "chat", recipient, sizeof(recipient)) != 0 ||
+                    recipient[0] == '\0') {
+                    (void)mb_json_extract_string(body, body_len, "to", recipient, sizeof(recipient));
+                }
+            }
+        }
 
         char reply[1024] = {0};
         int qrc = mb_daemon_enqueue_uplink_reply(ctx, recipient, text, reply, sizeof(reply));
@@ -1391,6 +1435,12 @@ void mb_daemon_handle_http_request(mb_daemon_ctx_t *ctx,
             return;
         }
 
+        char reply_sender[128];
+        (void)normalize_local_recipient(recipient, reply_sender, sizeof(reply_sender));
+        char esc_sender[256];
+        if (mb_json_escape(reply_sender, esc_sender, sizeof(esc_sender)) != 0) {
+            snprintf(esc_sender, sizeof(esc_sender), "%s", MB_BOT_ADDRESS);
+        }
         char esc_reply[1536];
         if (mb_json_escape(reply, esc_reply, sizeof(esc_reply)) != 0) {
             snprintf(esc_reply, sizeof(esc_reply), "ok");
@@ -1398,7 +1448,7 @@ void mb_daemon_handle_http_request(mb_daemon_ctx_t *ctx,
         char json[1920];
         snprintf(json, sizeof(json),
                  "{\"ok\":true,\"queued\":true,\"sender\":\"%s\",\"text\":\"%s\"}",
-                 MB_BOT_ADDRESS, esc_reply);
+                 esc_sender, esc_reply);
         set_json_response(out_resp, 200, json);
         return;
     }

@@ -78,6 +78,7 @@ static BOOL IsBridgeEnabledNow(void) {
 - (NSString *)serviceName;
 - (id)service;
 - (NSString *)name;
+- (NSString *)internalName;
 - (NSString *)uniqueID;
 - (NSString *)guid;
 - (NSString *)chatIdentifier;
@@ -87,6 +88,7 @@ static BOOL IsBridgeEnabledNow(void) {
 - (NSAttributedString *)body;
 - (NSString *)plainBody;
 - (NSString *)text;
+- (unsigned long long)flags;
 - (void)setSender:(NSString *)sender;
 - (void)setHandle:(NSString *)handle;
 - (void)setAccount:(NSString *)account;
@@ -95,19 +97,24 @@ static BOOL IsBridgeEnabledNow(void) {
 - (void)setBody:(NSAttributedString *)body;
 - (void)setPlainBody:(NSString *)plainBody;
 - (void)setTime:(NSDate *)time;
+- (void)setTimeDelivered:(NSDate *)timeDelivered;
 - (void)setGuid:(NSString *)guid;
 - (void)setFlags:(unsigned long long)flags;
 - (void)setIsFromMe:(BOOL)isFromMe;
 - (void)setIsFinished:(BOOL)isFinished;
+- (void)setIsSent:(BOOL)isSent;
 - (void)setIsDelivered:(BOOL)isDelivered;
+- (void)setErrorCode:(unsigned int)errorCode;
 - (void)setRoomName:(NSString *)roomName;
 - (void)didSendMessage:(id)message forChat:(id)chat style:(unsigned char)style;
 - (void)didReceiveMessage:(id)message forChat:(id)chat style:(unsigned char)style;
 - (void)dismissViewControllerAnimated:(BOOL)flag completion:(void (^)(void))completion;
 - (id)delegate;
+- (id)firstRunDelegate;
 - (id)navigationController;
 - (NSArray *)activeAccounts;
 - (NSArray *)accounts;
+- (NSArray *)accountsForService:(id)service;
 - (id)sessionForAccount:(id)account;
 @end
 
@@ -121,16 +128,23 @@ static BOOL IsIMessageServiceObject(id obj) {
         if ([svc isKindOfClass:[NSString class]]) {
             svcName = (NSString *)svc;
         } else if ([svc respondsToSelector:@selector(internalName)]) {
-            svcName = [svc performSelector:@selector(internalName)];
+            svcName = [svc internalName];
         } else if ([svc respondsToSelector:@selector(name)]) {
             svcName = [svc name];
         }
+    } else if ([obj respondsToSelector:@selector(internalName)]) {
+        svcName = [obj internalName];
     } else if ([obj respondsToSelector:@selector(name)]) {
         svcName = [obj name];
     }
-    if (!svcName || svcName.length == 0) return YES;
-    return ([svcName rangeOfString:@"iMessage" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [svcName rangeOfString:@"Madrid" options:NSCaseInsensitiveSearch].location != NSNotFound);
+    if (!svcName || svcName.length == 0) {
+        NSString *clsName = NSStringFromClass([obj class]);
+        if (clsName && [clsName rangeOfString:@"Madrid" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return YES;
+        }
+        return YES;
+    }
+    return imb_is_imessage_service_name([svcName UTF8String]) ? YES : NO;
 }
 
 static void EvalCurrentAccountState(BOOL origConn, BOOL origAct, int origReg, int origLogin,
@@ -264,22 +278,440 @@ static long long hook_IMDAccount_loginStatus(id self, SEL _cmd) {
     return IsBridgeEnabledNow() ? IMB_LOGIN_STATUS_LOGGED_IN : orig;
 }
 
+static BOOL gIsMobileSMS = NO;
+
+/* ==================== Stage 1A: Reachability, Accounts & Send Enablement ==================== */
+
 static BOOL (*orig_IMServiceImpl_isEnabled)(id, SEL) = NULL;
+static BOOL (*orig_IMServiceImpl_ckIsMadridEnabled)(id, SEL) = NULL;
+static BOOL (*orig_IMServiceImpl_canSendToRecipients)(id, SEL, id, id, BOOL) = NULL;
+static BOOL (*orig_IMServiceImpl_canSendParts)(id, SEL, id, id, id, id *) = NULL;
+
 static BOOL hook_IMServiceImpl_isEnabled(id self, SEL _cmd) {
     BOOL orig = orig_IMServiceImpl_isEnabled ? orig_IMServiceImpl_isEnabled(self, _cmd) : NO;
     if (!IsIMessageServiceObject(self)) return orig;
     return IsBridgeEnabledNow() ? YES : orig;
 }
 
-static BOOL (*orig_CNFRegWizard_shouldShowFirstRun)(id, SEL) = NULL;
-static void (*orig_CNFRegWizard_viewDidAppear)(id, SEL, BOOL) = NULL;
-static BOOL (*orig_CNFRegController_isServiceSupported)(id, SEL) = NULL;
+static BOOL hook_IMServiceImpl_ckIsMadridEnabled(id self, SEL _cmd) {
+    BOOL orig = orig_IMServiceImpl_ckIsMadridEnabled ? orig_IMServiceImpl_ckIsMadridEnabled(self, _cmd) : NO;
+    if (!IsIMessageServiceObject(self)) return orig;
+    return IsBridgeEnabledNow() ? YES : orig;
+}
 
-static BOOL hook_CNFRegWizard_shouldShowFirstRun(id self, SEL _cmd) {
+static BOOL hook_IMServiceImpl_canSendToRecipients(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
+    BOOL orig = orig_IMServiceImpl_canSendToRecipients
+        ? orig_IMServiceImpl_canSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
+    if (!IsIMessageServiceObject(self)) return orig;
+    return IsBridgeEnabledNow() ? YES : orig;
+}
+
+static BOOL hook_IMServiceImpl_canSendParts(id self, SEL _cmd, id parts, id subject, id conv, id *err) {
+    if (IsIMessageServiceObject(self) && IsBridgeEnabledNow()) {
+        if (err) *err = nil;
+        return YES;
+    }
+    return orig_IMServiceImpl_canSendParts
+        ? orig_IMServiceImpl_canSendParts(self, _cmd, parts, subject, conv, err) : NO;
+}
+
+static BOOL (*orig_CKMadridService_ckIsMadridEnabled)(id, SEL) = NULL;
+static BOOL (*orig_CKMadridService_canSendToRecipients)(id, SEL, id, id, BOOL) = NULL;
+static BOOL (*orig_CKMadridService_canSendParts)(id, SEL, id, id, id, id *) = NULL;
+
+static BOOL hook_CKMadridService_ckIsMadridEnabled(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKMadridService_ckIsMadridEnabled ? orig_CKMadridService_ckIsMadridEnabled(self, _cmd) : NO;
+}
+
+static BOOL hook_CKMadridService_canSendToRecipients(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKMadridService_canSendToRecipients
+        ? orig_CKMadridService_canSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
+}
+
+static BOOL hook_CKMadridService_canSendParts(id self, SEL _cmd, id parts, id subject, id conv, id *err) {
     if (IsBridgeEnabledNow()) {
+        if (err) *err = nil;
+        return YES;
+    }
+    return orig_CKMadridService_canSendParts
+        ? orig_CKMadridService_canSendParts(self, _cmd, parts, subject, conv, err) : NO;
+}
+
+static BOOL (*orig_IMAccountController_canSendMessage)(id, SEL) = NULL;
+static id (*orig_IMAccountController_activeIMessageAccount)(id, SEL) = NULL;
+static id (*orig_IMAccountController_bestAccountForService)(id, SEL, id) = NULL;
+
+static id FindFallbackIMessageAccountInController(id controller, id service) {
+    if (!controller) return nil;
+    if (service && [controller respondsToSelector:@selector(accountsForService:)]) {
+        NSArray *svcAccounts = [controller accountsForService:service];
+        if ([svcAccounts isKindOfClass:[NSArray class]] && svcAccounts.count > 0) {
+            return svcAccounts[0];
+        }
+    }
+    if ([controller respondsToSelector:@selector(accounts)]) {
+        NSArray *allAccounts = [controller accounts];
+        if ([allAccounts isKindOfClass:[NSArray class]]) {
+            for (id acct in allAccounts) {
+                if (IsIMessageServiceObject(acct)) {
+                    return acct;
+                }
+            }
+        }
+    }
+    return nil;
+}
+
+static BOOL hook_IMAccountController_canSendMessage(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_IMAccountController_canSendMessage ? orig_IMAccountController_canSendMessage(self, _cmd) : NO;
+}
+
+static id hook_IMAccountController_activeIMessageAccount(id self, SEL _cmd) {
+    id orig = orig_IMAccountController_activeIMessageAccount ? orig_IMAccountController_activeIMessageAccount(self, _cmd) : nil;
+    if (orig || !IsBridgeEnabledNow()) return orig;
+    return FindFallbackIMessageAccountInController(self, nil);
+}
+
+static id hook_IMAccountController_bestAccountForService(id self, SEL _cmd, id service) {
+    id orig = orig_IMAccountController_bestAccountForService ? orig_IMAccountController_bestAccountForService(self, _cmd, service) : nil;
+    if (orig || !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) return orig;
+    return FindFallbackIMessageAccountInController(self, service);
+}
+
+static BOOL (*orig_IDSIDQuery_refreshDestinations)(id, SEL, id, id, id, id, id) = NULL;
+static BOOL (*orig_IDSIDQuery_currentDestinations)(id, SEL, id, id, id, id, id) = NULL;
+static BOOL (*orig_IDSIDQuery_requestDestinations)(id, SEL, id, id, id, id, id) = NULL;
+static BOOL (*orig_IDSIDQuery_refreshDestination)(id, SEL, id, id, id, id, id) = NULL;
+static BOOL (*orig_IDSIDQuery_currentDestination)(id, SEL, id, id, id, id, id) = NULL;
+static BOOL (*orig_IDSIDQuery_requestDestination)(id, SEL, id, id, id, id, id) = NULL;
+static long long (*orig_IDSIDQuery_cachedStatus)(id, SEL, id, id, id) = NULL;
+
+static BOOL IsIDSServiceIMessage(id service) {
+    if (!service) return YES;
+    if ([service isKindOfClass:[NSString class]]) {
+        return imb_is_imessage_service_name([(NSString *)service UTF8String]) ? YES : NO;
+    }
+    return IsIMessageServiceObject(service);
+}
+
+static BOOL HandleIDSPluralStatusQuery(id destinations, id service, id queue, id completionBlock) {
+    if (!IsBridgeEnabledNow() || !IsIDSServiceIMessage(service)) {
         return NO;
     }
-    return orig_CNFRegWizard_shouldShowFirstRun ? orig_CNFRegWizard_shouldShowFirstRun(self, _cmd) : YES;
+    NSMutableDictionary *statusDict = [NSMutableDictionary dictionary];
+    if ([destinations conformsToProtocol:@protocol(NSFastEnumeration)]) {
+        for (id dest in destinations) {
+            if (dest) {
+                statusDict[dest] = @(IMB_IDS_STATUS_VALID);
+            }
+        }
+    }
+    if (completionBlock) {
+        void (^cb)(NSDictionary *) = completionBlock;
+        dispatch_queue_t q = queue ? (dispatch_queue_t)queue : dispatch_get_main_queue();
+        dispatch_async(q, ^{
+            cb(statusDict);
+        });
+    }
+    return YES;
+}
+
+static BOOL HandleIDSSingularStatusQuery(id destination, id service, id queue, id completionBlock) {
+    (void)destination;
+    if (!IsBridgeEnabledNow() || !IsIDSServiceIMessage(service)) {
+        return NO;
+    }
+    if (completionBlock) {
+        void (^cb)(long long) = completionBlock;
+        dispatch_queue_t q = queue ? (dispatch_queue_t)queue : dispatch_get_main_queue();
+        dispatch_async(q, ^{
+            cb((long long)IMB_IDS_STATUS_VALID);
+        });
+    }
+    return YES;
+}
+
+static BOOL hook_IDSIDQuery_refreshDestinations(id self, SEL _cmd, id destinations, id service, id listenerID, id queue, id completionBlock) {
+    if (HandleIDSPluralStatusQuery(destinations, service, queue, completionBlock)) {
+        return YES;
+    }
+    return orig_IDSIDQuery_refreshDestinations
+        ? orig_IDSIDQuery_refreshDestinations(self, _cmd, destinations, service, listenerID, queue, completionBlock) : NO;
+}
+
+static BOOL hook_IDSIDQuery_currentDestinations(id self, SEL _cmd, id destinations, id service, id listenerID, id queue, id completionBlock) {
+    if (HandleIDSPluralStatusQuery(destinations, service, queue, completionBlock)) {
+        return YES;
+    }
+    return orig_IDSIDQuery_currentDestinations
+        ? orig_IDSIDQuery_currentDestinations(self, _cmd, destinations, service, listenerID, queue, completionBlock) : NO;
+}
+
+static BOOL hook_IDSIDQuery_requestDestinations(id self, SEL _cmd, id destinations, id service, id listenerID, id queue, id completionBlock) {
+    if (HandleIDSPluralStatusQuery(destinations, service, queue, completionBlock)) {
+        return YES;
+    }
+    return orig_IDSIDQuery_requestDestinations
+        ? orig_IDSIDQuery_requestDestinations(self, _cmd, destinations, service, listenerID, queue, completionBlock) : NO;
+}
+
+static BOOL hook_IDSIDQuery_refreshDestination(id self, SEL _cmd, id destination, id service, id listenerID, id queue, id completionBlock) {
+    if (HandleIDSSingularStatusQuery(destination, service, queue, completionBlock)) {
+        return YES;
+    }
+    return orig_IDSIDQuery_refreshDestination
+        ? orig_IDSIDQuery_refreshDestination(self, _cmd, destination, service, listenerID, queue, completionBlock) : NO;
+}
+
+static BOOL hook_IDSIDQuery_currentDestination(id self, SEL _cmd, id destination, id service, id listenerID, id queue, id completionBlock) {
+    if (HandleIDSSingularStatusQuery(destination, service, queue, completionBlock)) {
+        return YES;
+    }
+    return orig_IDSIDQuery_currentDestination
+        ? orig_IDSIDQuery_currentDestination(self, _cmd, destination, service, listenerID, queue, completionBlock) : NO;
+}
+
+static BOOL hook_IDSIDQuery_requestDestination(id self, SEL _cmd, id destination, id service, id listenerID, id queue, id completionBlock) {
+    if (HandleIDSSingularStatusQuery(destination, service, queue, completionBlock)) {
+        return YES;
+    }
+    return orig_IDSIDQuery_requestDestination
+        ? orig_IDSIDQuery_requestDestination(self, _cmd, destination, service, listenerID, queue, completionBlock) : NO;
+}
+
+static long long hook_IDSIDQuery_cachedStatus(id self, SEL _cmd, id destination, id service, id listenerID) {
+    if (IsBridgeEnabledNow() && IsIDSServiceIMessage(service)) {
+        return (long long)IMB_IDS_STATUS_VALID;
+    }
+    return orig_IDSIDQuery_cachedStatus
+        ? orig_IDSIDQuery_cachedStatus(self, _cmd, destination, service, listenerID) : 0;
+}
+
+static long long (*orig_IMIDStatus_statusForIDOnService)(id, SEL, id, id) = NULL;
+static long long hook_IMIDStatus_statusForIDOnService(id self, SEL _cmd, id identifier, id service) {
+    if (IsBridgeEnabledNow() && IsIMessageServiceObject(service)) {
+        return (long long)IMB_IDS_STATUS_VALID;
+    }
+    return orig_IMIDStatus_statusForIDOnService
+        ? orig_IMIDStatus_statusForIDOnService(self, _cmd, identifier, service) : 0;
+}
+
+static BOOL (*orig_CKConversation_canSendToRecipients)(id, SEL, id, id, BOOL) = NULL;
+static BOOL (*orig_CKConversation_canSendToRecipientsMadrid)(id, SEL, id, id, BOOL, BOOL) = NULL;
+static BOOL (*orig_CKConversation_canSendWithError)(id, SEL, id *) = NULL;
+static BOOL (*orig_CKConversation_isMadrid)(id, SEL) = NULL;
+
+static BOOL hook_CKConversation_canSendToRecipients(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKConversation_canSendToRecipients
+        ? orig_CKConversation_canSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
+}
+
+static BOOL hook_CKConversation_canSendToRecipientsMadrid(id self, SEL _cmd, id recipients, id attachments, BOOL alert, BOOL isMadrid) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKConversation_canSendToRecipientsMadrid
+        ? orig_CKConversation_canSendToRecipientsMadrid(self, _cmd, recipients, attachments, alert, isMadrid) : NO;
+}
+
+static BOOL hook_CKConversation_canSendWithError(id self, SEL _cmd, id *error) {
+    if (IsBridgeEnabledNow()) {
+        if (error) *error = nil;
+        return YES;
+    }
+    return orig_CKConversation_canSendWithError ? orig_CKConversation_canSendWithError(self, _cmd, error) : NO;
+}
+
+static BOOL hook_CKConversation_isMadrid(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKConversation_isMadrid ? orig_CKConversation_isMadrid(self, _cmd) : NO;
+}
+
+static BOOL (*orig_CKMessageEntryView_shouldDisableSendButton)(id, SEL) = NULL;
+static BOOL (*orig_CKMessageEntryView_privShouldDisableSendButton)(id, SEL) = NULL;
+
+static BOOL hook_CKMessageEntryView_shouldDisableSendButton(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CKMessageEntryView_shouldDisableSendButton
+        ? orig_CKMessageEntryView_shouldDisableSendButton(self, _cmd) : NO;
+}
+
+static BOOL hook_CKMessageEntryView_privShouldDisableSendButton(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CKMessageEntryView_privShouldDisableSendButton
+        ? orig_CKMessageEntryView_privShouldDisableSendButton(self, _cmd) : NO;
+}
+
+static BOOL (*orig_IMChat_canSendMessage)(id, SEL, id) = NULL;
+static BOOL (*orig_IMChat_canSendTransfer)(id, SEL, id) = NULL;
+
+static BOOL hook_IMChat_canSendMessage(id self, SEL _cmd, id message) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_IMChat_canSendMessage ? orig_IMChat_canSendMessage(self, _cmd, message) : NO;
+}
+
+static BOOL hook_IMChat_canSendTransfer(id self, SEL _cmd, id transfer) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_IMChat_canSendTransfer ? orig_IMChat_canSendTransfer(self, _cmd, transfer) : NO;
+}
+
+/* ==================== Stage 1B: Zero-Flash Setup/Location Wizard Suppression ==================== */
+
+static BOOL IsRegistrationClassName(NSString *clsName) {
+    if (!clsName || clsName.length == 0) return NO;
+    return ([clsName rangeOfString:@"CNFReg"].location != NSNotFound ||
+            [clsName rangeOfString:@"CKRegistration"].location != NSNotFound);
+}
+
+static BOOL IsRegistrationViewController(id vc) {
+    if (!vc) return NO;
+    if (IsRegistrationClassName(NSStringFromClass([vc class]))) {
+        return YES;
+    }
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        UINavigationController *nav = (UINavigationController *)vc;
+        if (nav.topViewController && IsRegistrationClassName(NSStringFromClass([nav.topViewController class]))) {
+            return YES;
+        }
+        for (UIViewController *child in nav.viewControllers) {
+            if (IsRegistrationClassName(NSStringFromClass([child class]))) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static void NotifyDelegateFirstRunFinished(id vc) {
+    if (!vc) return;
+    SEL finishSel = NSSelectorFromString(@"firstRunControllerDidFinish:finished:");
+    id del = [vc respondsToSelector:@selector(delegate)] ? [vc delegate] : nil;
+    if (del && [del respondsToSelector:finishSel]) {
+        ((void (*)(id, SEL, id, BOOL))[del methodForSelector:finishSel])(del, finishSel, vc, YES);
+    }
+    id frDel = [vc respondsToSelector:@selector(firstRunDelegate)] ? [vc firstRunDelegate] : nil;
+    if (frDel && frDel != del && [frDel respondsToSelector:finishSel]) {
+        ((void (*)(id, SEL, id, BOOL))[frDel methodForSelector:finishSel])(frDel, finishSel, vc, YES);
+    }
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        for (UIViewController *child in [(UINavigationController *)vc viewControllers]) {
+            id cDel = [child respondsToSelector:@selector(delegate)] ? [child delegate] : nil;
+            if (cDel && [cDel respondsToSelector:finishSel]) {
+                ((void (*)(id, SEL, id, BOOL))[cDel methodForSelector:finishSel])(cDel, finishSel, child, YES);
+            }
+        }
+    }
+}
+
+static void (*orig_UIViewController_presentViewController)(id, SEL, id, BOOL, void (^)(void)) = NULL;
+static void (*orig_UIViewController_presentModalViewController)(id, SEL, id, BOOL) = NULL;
+static void (*orig_UINavigationController_pushViewController)(id, SEL, id, BOOL) = NULL;
+static void (*orig_UINavigationController_setViewControllers)(id, SEL, id, BOOL) = NULL;
+
+static void hook_UIViewController_presentViewController(id self, SEL _cmd, id vc, BOOL animated, void (^completion)(void)) {
+    if (gIsMobileSMS && IsBridgeEnabledNow() && IsRegistrationViewController(vc)) {
+        MsgHookLog([NSString stringWithFormat:@"Blocked pre-presentation of registration VC: %@", NSStringFromClass([vc class])]);
+        NotifyDelegateFirstRunFinished(vc);
+        if (completion) {
+            completion();
+        }
+        return;
+    }
+    if (orig_UIViewController_presentViewController) {
+        orig_UIViewController_presentViewController(self, _cmd, vc, animated, completion);
+    }
+}
+
+static void hook_UIViewController_presentModalViewController(id self, SEL _cmd, id vc, BOOL animated) {
+    if (gIsMobileSMS && IsBridgeEnabledNow() && IsRegistrationViewController(vc)) {
+        MsgHookLog([NSString stringWithFormat:@"Blocked pre-presentation of modal registration VC: %@", NSStringFromClass([vc class])]);
+        NotifyDelegateFirstRunFinished(vc);
+        return;
+    }
+    if (orig_UIViewController_presentModalViewController) {
+        orig_UIViewController_presentModalViewController(self, _cmd, vc, animated);
+    }
+}
+
+static void hook_UINavigationController_pushViewController(id self, SEL _cmd, id vc, BOOL animated) {
+    if (gIsMobileSMS && IsBridgeEnabledNow() && IsRegistrationViewController(vc) && !IsRegistrationViewController(self)) {
+        MsgHookLog([NSString stringWithFormat:@"Blocked navigation push of registration VC: %@", NSStringFromClass([vc class])]);
+        NotifyDelegateFirstRunFinished(vc);
+        return;
+    }
+    if (orig_UINavigationController_pushViewController) {
+        orig_UINavigationController_pushViewController(self, _cmd, vc, animated);
+    }
+}
+
+static void hook_UINavigationController_setViewControllers(id self, SEL _cmd, id viewControllers, BOOL animated) {
+    if (gIsMobileSMS && IsBridgeEnabledNow() && !IsRegistrationViewController(self) && [viewControllers isKindOfClass:[NSArray class]]) {
+        NSMutableArray *filtered = [NSMutableArray arrayWithCapacity:[(NSArray *)viewControllers count]];
+        BOOL droppedAny = NO;
+        for (id item in (NSArray *)viewControllers) {
+            if (IsRegistrationViewController(item)) {
+                droppedAny = YES;
+                NotifyDelegateFirstRunFinished(item);
+            } else {
+                [filtered addObject:item];
+            }
+        }
+        if (droppedAny) {
+            MsgHookLog(@"Filtered registration VC(s) from setViewControllers:animated:");
+            if (filtered.count == 0) {
+                return;
+            }
+            if (orig_UINavigationController_setViewControllers) {
+                orig_UINavigationController_setViewControllers(self, _cmd, filtered, animated);
+            }
+            return;
+        }
+    }
+    if (orig_UINavigationController_setViewControllers) {
+        orig_UINavigationController_setViewControllers(self, _cmd, viewControllers, animated);
+    }
+}
+
+static BOOL (*orig_CNFRegWizard_clsShouldShowFirstRun)(id, SEL) = NULL;
+static BOOL (*orig_CNFRegWizard_clsShouldShowFirstRunArg)(id, SEL, id) = NULL;
+static BOOL (*orig_CNFRegWizard_instShouldShowFirstRun)(id, SEL) = NULL;
+static BOOL (*orig_CNFRegWizard_instShouldShowFirstRunArg)(id, SEL, id) = NULL;
+static void (*orig_CNFRegWizard_viewWillAppear)(id, SEL, BOOL) = NULL;
+static void (*orig_CNFRegWizard_viewDidAppear)(id, SEL, BOOL) = NULL;
+
+static BOOL hook_CNFRegWizard_clsShouldShowFirstRun(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CNFRegWizard_clsShouldShowFirstRun ? orig_CNFRegWizard_clsShouldShowFirstRun(self, _cmd) : YES;
+}
+
+static BOOL hook_CNFRegWizard_clsShouldShowFirstRunArg(id self, SEL _cmd, id arg) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CNFRegWizard_clsShouldShowFirstRunArg ? orig_CNFRegWizard_clsShouldShowFirstRunArg(self, _cmd, arg) : YES;
+}
+
+static BOOL hook_CNFRegWizard_instShouldShowFirstRun(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CNFRegWizard_instShouldShowFirstRun ? orig_CNFRegWizard_instShouldShowFirstRun(self, _cmd) : YES;
+}
+
+static BOOL hook_CNFRegWizard_instShouldShowFirstRunArg(id self, SEL _cmd, id arg) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CNFRegWizard_instShouldShowFirstRunArg ? orig_CNFRegWizard_instShouldShowFirstRunArg(self, _cmd, arg) : YES;
+}
+
+static void hook_CNFRegWizard_viewWillAppear(id self, SEL _cmd, BOOL animated) {
+    if (IsBridgeEnabledNow()) {
+        NotifyDelegateFirstRunFinished(self);
+        if ([self respondsToSelector:@selector(dismissViewControllerAnimated:completion:)]) {
+            [self dismissViewControllerAnimated:NO completion:nil];
+        }
+        return;
+    }
+    if (orig_CNFRegWizard_viewWillAppear) {
+        orig_CNFRegWizard_viewWillAppear(self, _cmd, animated);
+    }
 }
 
 static void hook_CNFRegWizard_viewDidAppear(id self, SEL _cmd, BOOL animated) {
@@ -288,11 +720,7 @@ static void hook_CNFRegWizard_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     }
     if (IsBridgeEnabledNow()) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            SEL finishSel = NSSelectorFromString(@"firstRunControllerDidFinish:finished:");
-            id del = [self respondsToSelector:@selector(delegate)] ? [self delegate] : nil;
-            if (del && [del respondsToSelector:finishSel]) {
-                ((void (*)(id, SEL, id, BOOL))[del methodForSelector:finishSel])(del, finishSel, self, YES);
-            }
+            NotifyDelegateFirstRunFinished(self);
             if ([self respondsToSelector:@selector(dismissViewControllerAnimated:completion:)]) {
                 [self dismissViewControllerAnimated:NO completion:nil];
             }
@@ -300,11 +728,106 @@ static void hook_CNFRegWizard_viewDidAppear(id self, SEL _cmd, BOOL animated) {
     }
 }
 
+static BOOL (*orig_CNFRegController_isServiceSupported)(id, SEL) = NULL;
+static BOOL (*orig_CNFRegController_isServiceEnabled)(id, SEL) = NULL;
+static BOOL (*orig_CNFRegController_isConnected)(id, SEL) = NULL;
+static BOOL (*orig_CNFRegController_serviceReady)(id, SEL) = NULL;
+static BOOL (*orig_CNFRegController_hasFailedLogin)(id, SEL) = NULL;
+static BOOL (*orig_CNFRegController_shouldShowAlertForError)(id, SEL, id) = NULL;
+
 static BOOL hook_CNFRegController_isServiceSupported(id self, SEL _cmd) {
-    if (IsBridgeEnabledNow()) {
-        return YES;
-    }
+    if (IsBridgeEnabledNow()) return YES;
     return orig_CNFRegController_isServiceSupported ? orig_CNFRegController_isServiceSupported(self, _cmd) : NO;
+}
+
+static BOOL hook_CNFRegController_isServiceEnabled(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CNFRegController_isServiceEnabled ? orig_CNFRegController_isServiceEnabled(self, _cmd) : NO;
+}
+
+static BOOL hook_CNFRegController_isConnected(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CNFRegController_isConnected ? orig_CNFRegController_isConnected(self, _cmd) : NO;
+}
+
+static BOOL hook_CNFRegController_serviceReady(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CNFRegController_serviceReady ? orig_CNFRegController_serviceReady(self, _cmd) : NO;
+}
+
+static BOOL hook_CNFRegController_hasFailedLogin(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CNFRegController_hasFailedLogin ? orig_CNFRegController_hasFailedLogin(self, _cmd) : NO;
+}
+
+static BOOL hook_CNFRegController_shouldShowAlertForError(id self, SEL _cmd, id error) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CNFRegController_shouldShowAlertForError
+        ? orig_CNFRegController_shouldShowAlertForError(self, _cmd, error) : NO;
+}
+
+static void (*orig_SMSApp_showRegWizard)(id, SEL) = NULL;
+static void (*orig_SMSApp_showRegWizardArg)(id, SEL, id) = NULL;
+static void (*orig_SMSApp_privShowRegWizard)(id, SEL) = NULL;
+static void (*orig_SMSApp_presentRegWizard)(id, SEL) = NULL;
+static BOOL (*orig_SMSApp_shouldShowRegWizard)(id, SEL) = NULL;
+static BOOL (*orig_SMSApp_privShouldShowRegWizard)(id, SEL) = NULL;
+
+static void (*orig_CKMessages_showRegWizard)(id, SEL) = NULL;
+static void (*orig_CKMessages_showRegWizardArg)(id, SEL, id) = NULL;
+static void (*orig_CKMessages_privShowRegWizard)(id, SEL) = NULL;
+static void (*orig_CKMessages_presentRegWizard)(id, SEL) = NULL;
+static BOOL (*orig_CKMessages_shouldShowRegWizard)(id, SEL) = NULL;
+static BOOL (*orig_CKMessages_privShouldShowRegWizard)(id, SEL) = NULL;
+
+static void hook_SMSApp_showRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return;
+    if (orig_SMSApp_showRegWizard) orig_SMSApp_showRegWizard(self, _cmd);
+}
+static void hook_SMSApp_showRegWizardArg(id self, SEL _cmd, id arg) {
+    if (IsBridgeEnabledNow()) return;
+    if (orig_SMSApp_showRegWizardArg) orig_SMSApp_showRegWizardArg(self, _cmd, arg);
+}
+static void hook_SMSApp_privShowRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return;
+    if (orig_SMSApp_privShowRegWizard) orig_SMSApp_privShowRegWizard(self, _cmd);
+}
+static void hook_SMSApp_presentRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return;
+    if (orig_SMSApp_presentRegWizard) orig_SMSApp_presentRegWizard(self, _cmd);
+}
+static BOOL hook_SMSApp_shouldShowRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_SMSApp_shouldShowRegWizard ? orig_SMSApp_shouldShowRegWizard(self, _cmd) : NO;
+}
+static BOOL hook_SMSApp_privShouldShowRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_SMSApp_privShouldShowRegWizard ? orig_SMSApp_privShouldShowRegWizard(self, _cmd) : NO;
+}
+
+static void hook_CKMessages_showRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return;
+    if (orig_CKMessages_showRegWizard) orig_CKMessages_showRegWizard(self, _cmd);
+}
+static void hook_CKMessages_showRegWizardArg(id self, SEL _cmd, id arg) {
+    if (IsBridgeEnabledNow()) return;
+    if (orig_CKMessages_showRegWizardArg) orig_CKMessages_showRegWizardArg(self, _cmd, arg);
+}
+static void hook_CKMessages_privShowRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return;
+    if (orig_CKMessages_privShowRegWizard) orig_CKMessages_privShowRegWizard(self, _cmd);
+}
+static void hook_CKMessages_presentRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return;
+    if (orig_CKMessages_presentRegWizard) orig_CKMessages_presentRegWizard(self, _cmd);
+}
+static BOOL hook_CKMessages_shouldShowRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CKMessages_shouldShowRegWizard ? orig_CKMessages_shouldShowRegWizard(self, _cmd) : NO;
+}
+static BOOL hook_CKMessages_privShouldShowRegWizard(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return NO;
+    return orig_CKMessages_privShouldShowRegWizard ? orig_CKMessages_privShouldShowRegWizard(self, _cmd) : NO;
 }
 
 /* ==================== Stage 2: IMDServiceSession Uplink Intercept ==================== */
@@ -469,6 +992,34 @@ static void SendUplinkAsync(NSString *recipient, NSString *text, NSString *guid)
     });
 }
 
+static BOOL HasRealLoggedInIMessageAccount(void) {
+    Class acctCtrlClass = objc_getClass("IMDAccountController");
+    if (!acctCtrlClass || ![acctCtrlClass respondsToSelector:@selector(sharedInstance)]) {
+        return NO;
+    }
+    id acctCtrl = [acctCtrlClass performSelector:@selector(sharedInstance)];
+    if (!acctCtrl || ![acctCtrl respondsToSelector:@selector(accounts)]) {
+        return NO;
+    }
+    NSArray *accounts = [acctCtrl accounts];
+    if (![accounts isKindOfClass:[NSArray class]]) {
+        return NO;
+    }
+    for (id acct in accounts) {
+        if (!IsIMessageServiceObject(acct)) continue;
+        long long rawLogin = orig_IMDAccount_loginStatus
+            ? orig_IMDAccount_loginStatus(acct, @selector(loginStatus))
+            : ([acct respondsToSelector:@selector(loginStatus)] ? (long long)[acct performSelector:@selector(loginStatus)] : 0);
+        long long rawReg = orig_IMDAccount_registrationStatus
+            ? orig_IMDAccount_registrationStatus(acct, @selector(registrationStatus))
+            : ([acct respondsToSelector:@selector(registrationStatus)] ? (long long)[acct performSelector:@selector(registrationStatus)] : 0);
+        if (rawLogin == IMB_LOGIN_STATUS_LOGGED_IN && rawReg == IMB_REG_STATUS_REGISTERED) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char style) {
     gActiveSession = session;
     gLastChatStyle = style;
@@ -476,26 +1027,52 @@ static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char 
     NSString *chatIdent = ExtractChatIdentifier(chat);
     NSString *msgText = ExtractMessageText(message);
     NSString *msgGuid = ExtractMessageGuid(message);
+    BOOL hasRealAcct = HasRealLoggedInIMessageAccount();
 
-    if (!imb_should_intercept_outgoing(IsBridgeEnabledNow(),
-                                       [chatIdent UTF8String],
-                                       [chatIdent UTF8String],
-                                       [msgText UTF8String])) {
+    if (!imb_should_intercept_outgoing_for_account(IsBridgeEnabledNow(),
+                                                   hasRealAcct ? true : false,
+                                                   [chatIdent UTF8String],
+                                                   [chatIdent UTF8String],
+                                                   [msgText UTF8String])) {
         return NO;
     }
 
-    /* Mark message locally delivered without hitting Apple servers */
-    if ([message respondsToSelector:@selector(setIsDelivered:)]) {
-        [message setIsDelivered:YES];
+    /* Mark message locally sent & delivered without hitting Apple servers */
+    unsigned long long curFlags = [message respondsToSelector:@selector(flags)] ? [message flags] : 0ULL;
+    unsigned long long nextFlags = imb_compute_outgoing_delivered_flags(curFlags);
+    if ([message respondsToSelector:@selector(setFlags:)]) {
+        [message setFlags:nextFlags];
+    }
+    if ([message respondsToSelector:@selector(setIsFromMe:)]) {
+        [message setIsFromMe:YES];
     }
     if ([message respondsToSelector:@selector(setIsFinished:)]) {
         [message setIsFinished:YES];
     }
-    if ([session respondsToSelector:@selector(didSendMessage:forChat:style:)]) {
-        [session didSendMessage:message forChat:chat style:style];
+    if ([message respondsToSelector:@selector(setIsSent:)]) {
+        [message setIsSent:YES];
+    }
+    if ([message respondsToSelector:@selector(setIsDelivered:)]) {
+        [message setIsDelivered:YES];
+    }
+    if ([message respondsToSelector:@selector(setErrorCode:)]) {
+        [message setErrorCode:0];
+    }
+    if ([message respondsToSelector:@selector(setTimeDelivered:)]) {
+        [message setTimeDelivered:[NSDate date]];
     }
 
-    SendUplinkAsync(@IMB_BOT_HANDLE, msgText, msgGuid);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([session respondsToSelector:@selector(didSendMessage:forChat:style:)]) {
+            [session didSendMessage:message forChat:chat style:style];
+            MsgHookLog([NSString stringWithFormat:@"Marked outgoing message delivered (chat=%@, guid=%@)", chatIdent, msgGuid]);
+        }
+    });
+
+    NSString *uplinkRecipient = imb_is_local_virtual_handle([chatIdent UTF8String])
+        ? chatIdent
+        : @IMB_BOT_HANDLE;
+    SendUplinkAsync(uplinkRecipient, msgText, msgGuid);
     return YES;
 }
 
@@ -779,6 +1356,16 @@ static void InstallHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *origOut) 
     }
 }
 
+static void InstallClassHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *origOut) {
+    if (!cls || !sel || !hookImp) return;
+    if (class_getClassMethod(cls, sel)) {
+        Class meta = object_getClass(cls);
+        if (meta) {
+            MSHookMessageEx(meta, sel, hookImp, origOut);
+        }
+    }
+}
+
 __attribute__((constructor))
 static void ImagentMessageInit(void) {
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
@@ -790,6 +1377,7 @@ static void ImagentMessageInit(void) {
     if (!isMobileSMS && !isImagent) {
         return;
     }
+    gIsMobileSMS = isMobileSMS;
 
     notify_register_check(kNotifyToggle, &gToggleToken);
     RefreshBridgeStateFromDiskAndNotify();
@@ -809,6 +1397,7 @@ static void ImagentMessageInit(void) {
 
     dlopen("/System/Library/PrivateFrameworks/IMFoundation.framework/IMFoundation", RTLD_LAZY);
     dlopen("/System/Library/PrivateFrameworks/IMCore.framework/IMCore", RTLD_LAZY);
+    dlopen("/System/Library/PrivateFrameworks/IDS.framework/IDS", RTLD_LAZY);
 
     Class imAccountCls = objc_getClass("IMAccount");
     if (imAccountCls) {
@@ -822,30 +1411,173 @@ static void ImagentMessageInit(void) {
         InstallHookIfPresent(imAccountCls, @selector(canSendMessages), (IMP)hook_IMAccount_canSendMessages, (IMP *)&orig_IMAccount_canSendMessages);
     }
 
+    Class imAcctCtrlCls = objc_getClass("IMAccountController");
+    if (imAcctCtrlCls) {
+        InstallHookIfPresent(imAcctCtrlCls, @selector(canSendMessage),
+                             (IMP)hook_IMAccountController_canSendMessage, (IMP *)&orig_IMAccountController_canSendMessage);
+        InstallHookIfPresent(imAcctCtrlCls, @selector(activeIMessageAccount),
+                             (IMP)hook_IMAccountController_activeIMessageAccount, (IMP *)&orig_IMAccountController_activeIMessageAccount);
+        InstallHookIfPresent(imAcctCtrlCls, @selector(bestAccountForService:),
+                             (IMP)hook_IMAccountController_bestAccountForService, (IMP *)&orig_IMAccountController_bestAccountForService);
+    }
+
     Class imServiceCls = objc_getClass("IMServiceImpl");
     if (imServiceCls) {
-        InstallHookIfPresent(imServiceCls, @selector(isEnabled), (IMP)hook_IMServiceImpl_isEnabled, (IMP *)&orig_IMServiceImpl_isEnabled);
+        InstallHookIfPresent(imServiceCls, @selector(isEnabled),
+                             (IMP)hook_IMServiceImpl_isEnabled, (IMP *)&orig_IMServiceImpl_isEnabled);
+        InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"__ck_isMadridEnabled"),
+                             (IMP)hook_IMServiceImpl_ckIsMadridEnabled, (IMP *)&orig_IMServiceImpl_ckIsMadridEnabled);
+        InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"canSendToRecipients:withAttachments:alertIfNotAvailable:"),
+                             (IMP)hook_IMServiceImpl_canSendToRecipients, (IMP *)&orig_IMServiceImpl_canSendToRecipients);
+        InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"canSendMessageWithParts:subject:onConversation:error:"),
+                             (IMP)hook_IMServiceImpl_canSendParts, (IMP *)&orig_IMServiceImpl_canSendParts);
+    }
+
+    Class idsQueryCls = objc_getClass("IDSIDQueryController");
+    if (idsQueryCls) {
+        InstallHookIfPresent(idsQueryCls, NSSelectorFromString(@"refreshIDStatusForDestinations:service:listenerID:queue:completionBlock:"),
+                             (IMP)hook_IDSIDQuery_refreshDestinations, (IMP *)&orig_IDSIDQuery_refreshDestinations);
+        InstallHookIfPresent(idsQueryCls, NSSelectorFromString(@"currentIDStatusForDestinations:service:listenerID:queue:completionBlock:"),
+                             (IMP)hook_IDSIDQuery_currentDestinations, (IMP *)&orig_IDSIDQuery_currentDestinations);
+        InstallHookIfPresent(idsQueryCls, NSSelectorFromString(@"requestIDStatusForDestinations:service:listenerID:queue:completionBlock:"),
+                             (IMP)hook_IDSIDQuery_requestDestinations, (IMP *)&orig_IDSIDQuery_requestDestinations);
+        InstallHookIfPresent(idsQueryCls, NSSelectorFromString(@"refreshIDStatusForDestination:service:listenerID:queue:completionBlock:"),
+                             (IMP)hook_IDSIDQuery_refreshDestination, (IMP *)&orig_IDSIDQuery_refreshDestination);
+        InstallHookIfPresent(idsQueryCls, NSSelectorFromString(@"currentIDStatusForDestination:service:listenerID:queue:completionBlock:"),
+                             (IMP)hook_IDSIDQuery_currentDestination, (IMP *)&orig_IDSIDQuery_currentDestination);
+        InstallHookIfPresent(idsQueryCls, NSSelectorFromString(@"requestIDStatusForDestination:service:listenerID:queue:completionBlock:"),
+                             (IMP)hook_IDSIDQuery_requestDestination, (IMP *)&orig_IDSIDQuery_requestDestination);
+        InstallHookIfPresent(idsQueryCls, NSSelectorFromString(@"_currentCachedIDStatusForDestination:service:listenerID:"),
+                             (IMP)hook_IDSIDQuery_cachedStatus, (IMP *)&orig_IDSIDQuery_cachedStatus);
+    }
+
+    Class imIdStatusCls = objc_getClass("IMIDStatusController");
+    if (imIdStatusCls) {
+        InstallHookIfPresent(imIdStatusCls, NSSelectorFromString(@"statusForID:onService:"),
+                             (IMP)hook_IMIDStatus_statusForIDOnService, (IMP *)&orig_IMIDStatus_statusForIDOnService);
+    }
+
+    Class imChatCls = objc_getClass("IMChat");
+    if (imChatCls) {
+        InstallHookIfPresent(imChatCls, NSSelectorFromString(@"canSendMessage:"),
+                             (IMP)hook_IMChat_canSendMessage, (IMP *)&orig_IMChat_canSendMessage);
+        InstallHookIfPresent(imChatCls, NSSelectorFromString(@"canSendTransfer:"),
+                             (IMP)hook_IMChat_canSendTransfer, (IMP *)&orig_IMChat_canSendTransfer);
     }
 
     if (isMobileSMS) {
+        dlopen("/System/Library/PrivateFrameworks/ChatKit.framework/ChatKit", RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/CommunicationsSetupUI.framework/CommunicationsSetupUI", RTLD_LAZY);
+
+        Class madridSvcCls = objc_getClass("CKMadridService");
+        if (madridSvcCls) {
+            InstallHookIfPresent(madridSvcCls, NSSelectorFromString(@"__ck_isMadridEnabled"),
+                                 (IMP)hook_CKMadridService_ckIsMadridEnabled, (IMP *)&orig_CKMadridService_ckIsMadridEnabled);
+            InstallHookIfPresent(madridSvcCls, NSSelectorFromString(@"canSendToRecipients:withAttachments:alertIfNotAvailable:"),
+                                 (IMP)hook_CKMadridService_canSendToRecipients, (IMP *)&orig_CKMadridService_canSendToRecipients);
+            InstallHookIfPresent(madridSvcCls, NSSelectorFromString(@"canSendMessageWithParts:subject:onConversation:error:"),
+                                 (IMP)hook_CKMadridService_canSendParts, (IMP *)&orig_CKMadridService_canSendParts);
+        }
+
+        Class ckConvCls = objc_getClass("CKConversation");
+        if (ckConvCls) {
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendToRecipients:withAttachments:alertIfNotAvailable:"),
+                                 (IMP)hook_CKConversation_canSendToRecipients, (IMP *)&orig_CKConversation_canSendToRecipients);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendToRecipients:withAttachments:alertIfNotAvailable:isMadrid:"),
+                                 (IMP)hook_CKConversation_canSendToRecipientsMadrid, (IMP *)&orig_CKConversation_canSendToRecipientsMadrid);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendWithError:"),
+                                 (IMP)hook_CKConversation_canSendWithError, (IMP *)&orig_CKConversation_canSendWithError);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"isMadrid"),
+                                 (IMP)hook_CKConversation_isMadrid, (IMP *)&orig_CKConversation_isMadrid);
+        }
+
+        Class ckEntryCls = objc_getClass("CKMessageEntryView");
+        if (ckEntryCls) {
+            InstallHookIfPresent(ckEntryCls, NSSelectorFromString(@"shouldDisableSendButton"),
+                                 (IMP)hook_CKMessageEntryView_shouldDisableSendButton, (IMP *)&orig_CKMessageEntryView_shouldDisableSendButton);
+            InstallHookIfPresent(ckEntryCls, NSSelectorFromString(@"_shouldDisableSendButton"),
+                                 (IMP)hook_CKMessageEntryView_privShouldDisableSendButton, (IMP *)&orig_CKMessageEntryView_privShouldDisableSendButton);
+        }
+
+        /* Pre-presentation blocking for CNFReg* / CKRegistration* (zero-frame flash) */
+        Class uiVcCls = objc_getClass("UIViewController");
+        if (uiVcCls) {
+            InstallHookIfPresent(uiVcCls, @selector(presentViewController:animated:completion:),
+                                 (IMP)hook_UIViewController_presentViewController, (IMP *)&orig_UIViewController_presentViewController);
+            InstallHookIfPresent(uiVcCls, @selector(presentModalViewController:animated:),
+                                 (IMP)hook_UIViewController_presentModalViewController, (IMP *)&orig_UIViewController_presentModalViewController);
+        }
+
+        Class uiNavCls = objc_getClass("UINavigationController");
+        if (uiNavCls) {
+            InstallHookIfPresent(uiNavCls, @selector(pushViewController:animated:),
+                                 (IMP)hook_UINavigationController_pushViewController, (IMP *)&orig_UINavigationController_pushViewController);
+            InstallHookIfPresent(uiNavCls, @selector(setViewControllers:animated:),
+                                 (IMP)hook_UINavigationController_setViewControllers, (IMP *)&orig_UINavigationController_setViewControllers);
+        }
+
         Class wizardCls = objc_getClass("CNFRegWizardController");
         if (wizardCls) {
-            if (class_getClassMethod(wizardCls, @selector(shouldShowFirstRunController))) {
-                Class meta = object_getClass(wizardCls);
-                MSHookMessageEx(meta, @selector(shouldShowFirstRunController),
-                                (IMP)hook_CNFRegWizard_shouldShowFirstRun,
-                                (IMP *)&orig_CNFRegWizard_shouldShowFirstRun);
-            }
+            InstallClassHookIfPresent(wizardCls, @selector(shouldShowFirstRunController),
+                                      (IMP)hook_CNFRegWizard_clsShouldShowFirstRun, (IMP *)&orig_CNFRegWizard_clsShouldShowFirstRun);
+            InstallClassHookIfPresent(wizardCls, @selector(shouldShowFirstRunController:),
+                                      (IMP)hook_CNFRegWizard_clsShouldShowFirstRunArg, (IMP *)&orig_CNFRegWizard_clsShouldShowFirstRunArg);
+            InstallHookIfPresent(wizardCls, @selector(shouldShowFirstRunController),
+                                 (IMP)hook_CNFRegWizard_instShouldShowFirstRun, (IMP *)&orig_CNFRegWizard_instShouldShowFirstRun);
+            InstallHookIfPresent(wizardCls, @selector(shouldShowFirstRunController:),
+                                 (IMP)hook_CNFRegWizard_instShouldShowFirstRunArg, (IMP *)&orig_CNFRegWizard_instShouldShowFirstRunArg);
+            InstallHookIfPresent(wizardCls, @selector(viewWillAppear:),
+                                 (IMP)hook_CNFRegWizard_viewWillAppear, (IMP *)&orig_CNFRegWizard_viewWillAppear);
             InstallHookIfPresent(wizardCls, @selector(viewDidAppear:),
-                                 (IMP)hook_CNFRegWizard_viewDidAppear,
-                                 (IMP *)&orig_CNFRegWizard_viewDidAppear);
+                                 (IMP)hook_CNFRegWizard_viewDidAppear, (IMP *)&orig_CNFRegWizard_viewDidAppear);
         }
+
         Class regCtrlCls = objc_getClass("CNFRegController");
         if (regCtrlCls) {
             InstallHookIfPresent(regCtrlCls, @selector(isServiceSupported),
-                                 (IMP)hook_CNFRegController_isServiceSupported,
-                                 (IMP *)&orig_CNFRegController_isServiceSupported);
+                                 (IMP)hook_CNFRegController_isServiceSupported, (IMP *)&orig_CNFRegController_isServiceSupported);
+            InstallHookIfPresent(regCtrlCls, @selector(isServiceEnabled),
+                                 (IMP)hook_CNFRegController_isServiceEnabled, (IMP *)&orig_CNFRegController_isServiceEnabled);
+            InstallHookIfPresent(regCtrlCls, @selector(isConnected),
+                                 (IMP)hook_CNFRegController_isConnected, (IMP *)&orig_CNFRegController_isConnected);
+            InstallHookIfPresent(regCtrlCls, @selector(serviceReady),
+                                 (IMP)hook_CNFRegController_serviceReady, (IMP *)&orig_CNFRegController_serviceReady);
+            InstallHookIfPresent(regCtrlCls, @selector(hasFailedLogin),
+                                 (IMP)hook_CNFRegController_hasFailedLogin, (IMP *)&orig_CNFRegController_hasFailedLogin);
+            InstallHookIfPresent(regCtrlCls, NSSelectorFromString(@"shouldShowAlertForError:"),
+                                 (IMP)hook_CNFRegController_shouldShowAlertForError, (IMP *)&orig_CNFRegController_shouldShowAlertForError);
+        }
+
+        Class smsAppCls = objc_getClass("SMSApplication");
+        if (smsAppCls) {
+            InstallHookIfPresent(smsAppCls, NSSelectorFromString(@"showRegistrationWizard"),
+                                 (IMP)hook_SMSApp_showRegWizard, (IMP *)&orig_SMSApp_showRegWizard);
+            InstallHookIfPresent(smsAppCls, NSSelectorFromString(@"showRegistrationWizard:"),
+                                 (IMP)hook_SMSApp_showRegWizardArg, (IMP *)&orig_SMSApp_showRegWizardArg);
+            InstallHookIfPresent(smsAppCls, NSSelectorFromString(@"_showRegistrationWizard"),
+                                 (IMP)hook_SMSApp_privShowRegWizard, (IMP *)&orig_SMSApp_privShowRegWizard);
+            InstallHookIfPresent(smsAppCls, NSSelectorFromString(@"presentRegistrationWizard"),
+                                 (IMP)hook_SMSApp_presentRegWizard, (IMP *)&orig_SMSApp_presentRegWizard);
+            InstallHookIfPresent(smsAppCls, NSSelectorFromString(@"shouldShowRegistrationWizard"),
+                                 (IMP)hook_SMSApp_shouldShowRegWizard, (IMP *)&orig_SMSApp_shouldShowRegWizard);
+            InstallHookIfPresent(smsAppCls, NSSelectorFromString(@"_shouldShowRegistrationWizard"),
+                                 (IMP)hook_SMSApp_privShouldShowRegWizard, (IMP *)&orig_SMSApp_privShouldShowRegWizard);
+        }
+
+        Class ckMsgCtrlCls = objc_getClass("CKMessagesController");
+        if (ckMsgCtrlCls) {
+            InstallHookIfPresent(ckMsgCtrlCls, NSSelectorFromString(@"showRegistrationWizard"),
+                                 (IMP)hook_CKMessages_showRegWizard, (IMP *)&orig_CKMessages_showRegWizard);
+            InstallHookIfPresent(ckMsgCtrlCls, NSSelectorFromString(@"showRegistrationWizard:"),
+                                 (IMP)hook_CKMessages_showRegWizardArg, (IMP *)&orig_CKMessages_showRegWizardArg);
+            InstallHookIfPresent(ckMsgCtrlCls, NSSelectorFromString(@"_showRegistrationWizard"),
+                                 (IMP)hook_CKMessages_privShowRegWizard, (IMP *)&orig_CKMessages_privShowRegWizard);
+            InstallHookIfPresent(ckMsgCtrlCls, NSSelectorFromString(@"presentRegistrationWizard"),
+                                 (IMP)hook_CKMessages_presentRegWizard, (IMP *)&orig_CKMessages_presentRegWizard);
+            InstallHookIfPresent(ckMsgCtrlCls, NSSelectorFromString(@"shouldShowRegistrationWizard"),
+                                 (IMP)hook_CKMessages_shouldShowRegWizard, (IMP *)&orig_CKMessages_shouldShowRegWizard);
+            InstallHookIfPresent(ckMsgCtrlCls, NSSelectorFromString(@"_shouldShowRegistrationWizard"),
+                                 (IMP)hook_CKMessages_privShouldShowRegWizard, (IMP *)&orig_CKMessages_privShouldShowRegWizard);
         }
     }
 

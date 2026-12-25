@@ -117,9 +117,47 @@ static bool imb_ascii_iequal(const char *a, const char *b) {
     return *a == '\0' && *b == '\0';
 }
 
-bool imb_is_bot_handle(const char *handle) {
-    if (!handle || handle[0] == '\0') {
+static int imb_ascii_strncasecmp(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)tolower((unsigned char)a[i]);
+        unsigned char cb = (unsigned char)tolower((unsigned char)b[i]);
+        if (ca != cb) return (int)ca - (int)cb;
+        if (ca == '\0') return 0;
+    }
+    return 0;
+}
+
+static bool imb_ascii_icontains(const char *haystack, const char *needle) {
+    if (!haystack || !needle || needle[0] == '\0') {
         return false;
+    }
+    size_t nlen = strlen(needle);
+    size_t hlen = strlen(haystack);
+    if (nlen > hlen) {
+        return false;
+    }
+    for (size_t i = 0; i + nlen <= hlen; i++) {
+        if (imb_ascii_strncasecmp(haystack + i, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool imb_is_imessage_service_name(const char *service_name) {
+    if (!service_name || service_name[0] == '\0') {
+        return true;
+    }
+    if (imb_ascii_icontains(service_name, "imessage") ||
+        imb_ascii_icontains(service_name, "madrid")) {
+        return true;
+    }
+    return false;
+}
+
+static const char *imb_strip_handle_prefixes(const char *handle, char *buf, size_t buf_cap) {
+    if (!handle || handle[0] == '\0' || !buf || buf_cap == 0) {
+        return NULL;
     }
     const char *p = handle;
     while (*p && isspace((unsigned char)*p)) {
@@ -129,25 +167,57 @@ bool imb_is_bot_handle(const char *handle) {
     while (len > 0 && isspace((unsigned char)p[len - 1])) {
         len--;
     }
-    if (len == 0 || len >= 256) {
-        return false;
+    if (len == 0 || len >= buf_cap) {
+        return NULL;
     }
-    char clean[256];
-    memcpy(clean, p, len);
-    clean[len] = '\0';
+    memcpy(buf, p, len);
+    buf[len] = '\0';
 
-    /* Handle iOS IM chat GUID formats like "iMessage;-;bot@local" or "mailto:bot@local" */
-    const char *candidate = clean;
-    const char *last_semi = strrchr(clean, ';');
+    const char *candidate = buf;
+    const char *last_semi = strrchr(buf, ';');
     if (last_semi && last_semi[1] != '\0') {
         candidate = last_semi + 1;
-    } else if (strncmp(clean, "mailto:", 7) == 0) {
-        candidate = clean + 7;
-    } else if (strncmp(clean, "imessage:", 9) == 0) {
-        candidate = clean + 9;
+    } else if (imb_ascii_strncasecmp(buf, "mailto:", 7) == 0) {
+        candidate = buf + 7;
+    } else if (imb_ascii_strncasecmp(buf, "imessage:", 9) == 0) {
+        candidate = buf + 9;
+    } else if (imb_ascii_strncasecmp(buf, "sms:", 4) == 0) {
+        candidate = buf + 4;
     }
+    while (*candidate && isspace((unsigned char)*candidate)) {
+        candidate++;
+    }
+    return candidate;
+}
 
+bool imb_is_bot_handle(const char *handle) {
+    char clean[256];
+    const char *candidate = imb_strip_handle_prefixes(handle, clean, sizeof(clean));
+    if (!candidate || candidate[0] == '\0') {
+        return false;
+    }
     return imb_ascii_iequal(candidate, IMB_BOT_HANDLE);
+}
+
+bool imb_is_local_virtual_handle(const char *handle) {
+    char clean[256];
+    const char *candidate = imb_strip_handle_prefixes(handle, clean, sizeof(clean));
+    if (!candidate || candidate[0] == '\0') {
+        return false;
+    }
+    if (imb_ascii_iequal(candidate, IMB_BOT_HANDLE) ||
+        imb_ascii_iequal(candidate, "bot") ||
+        imb_ascii_iequal(candidate, "imagent-bridge")) {
+        return true;
+    }
+    size_t clen = strlen(candidate);
+    if (clen > 6 && imb_ascii_iequal(candidate + clen - 6, "@local")) {
+        return true;
+    }
+    if (clen > 6 && imb_ascii_strncasecmp(candidate, "local:", 6) == 0) {
+        return true;
+    }
+    return false;
 }
 
 bool imb_should_intercept_outgoing(bool bridge_enabled,
@@ -161,6 +231,27 @@ bool imb_should_intercept_outgoing(bool bridge_enabled,
         return false;
     }
     return imb_is_bot_handle(recipient) || imb_is_bot_handle(chat_guid);
+}
+
+bool imb_should_intercept_outgoing_for_account(bool bridge_enabled,
+                                               bool has_real_account,
+                                               const char *recipient,
+                                               const char *chat_guid,
+                                               const char *text) {
+    if (!bridge_enabled) {
+        return false;
+    }
+    if (!text || text[0] == '\0') {
+        return false;
+    }
+    if (imb_is_local_virtual_handle(recipient) || imb_is_local_virtual_handle(chat_guid)) {
+        return true;
+    }
+    return !has_real_account;
+}
+
+uint64_t imb_compute_outgoing_delivered_flags(uint64_t existing_flags) {
+    return existing_flags | IMB_FZ_FLAG_OUTGOING_DELIVERED;
 }
 
 int imb_json_escape_string(const char *src, char *dst, size_t dst_cap) {

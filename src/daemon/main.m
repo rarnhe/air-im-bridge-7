@@ -191,49 +191,58 @@ static void BridgeDeliverCallback(const mb_delivery_job_t *job,
     if (!job || !cfg || !daemon) return;
 
     if (job->type == MB_JOB_SEQUENCE) {
-        struct timeval tv;
-        gettimeofday(&tv, NULL);
-        double ts = (double)tv.tv_sec + (double)tv.tv_usec / 1000000.0;
-
-        int plistRc = mb_write_notify_plist(
-            daemon->_core.notify_plist_path,
-            MB_BOT_ADDRESS,
-            job->text,
-            job->sender,
-            job->seq_index,
-            ts);
-        if (plistRc == 0) {
-            notify_post(MB_NOTIFY_BANNER);
-            AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] posted .notify.plist + Darwin %s: %s",
-                         job->seq_index, MB_SEQUENCE_COUNT, MB_NOTIFY_BANNER, job->text]);
-        } else {
-            AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] failed to write .notify.plist",
-                         job->seq_index, MB_SEQUENCE_COUNT]);
-        }
-
         char injectBuf[2048];
         int ilen = mb_build_inject_payload(job->sender, job->text, injectBuf, sizeof(injectBuf));
         if (ilen > 0) {
-            int tcpRc = mb_send_tcp_line("127.0.0.1", cfg->inject_port, injectBuf, (size_t)ilen, 400);
+            int tcpRc = -1;
+            const int maxAttempts = 4; /* initial try + up to 3 retries */
+            int attemptsMade = 0;
+            for (int attempt = 0; attempt < maxAttempts; attempt++) {
+                if (attempt > 0) {
+                    usleep(200000); /* 200ms */
+                }
+                if (!mb_daemon_is_active(&daemon->_core)) {
+                    AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] canceled before delivery (inactive)",
+                                 job->seq_index, MB_SEQUENCE_COUNT]);
+                    return;
+                }
+                attemptsMade = attempt + 1;
+                tcpRc = mb_send_tcp_line("127.0.0.1", cfg->inject_port, injectBuf, (size_t)ilen, 400);
+                if (tcpRc == 0) {
+                    break;
+                }
+            }
             if (tcpRc == 0) {
-                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] delivered to imagent 127.0.0.1:%d",
-                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port]);
+                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] delivered to imagent 127.0.0.1:%d (attempt=%d): %s",
+                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port, attemptsMade, job->text]);
             } else {
-                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] imagent 127.0.0.1:%d unavailable (bulletin channel active)",
-                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port]);
+                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] imagent 127.0.0.1:%d unavailable after %d attempts: %s",
+                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port, attemptsMade, job->text]);
             }
         }
     } else if (job->type == MB_JOB_DOWNLINK) {
         char injectBuf[2048];
         int ilen = mb_build_inject_payload(job->sender, job->text, injectBuf, sizeof(injectBuf));
         if (ilen > 0) {
-            int tcpRc = mb_send_tcp_line("127.0.0.1", cfg->inject_port, injectBuf, (size_t)ilen, 500);
+            int tcpRc = -1;
+            const int maxAttempts = 3; /* initial try + up to 2 retries */
+            int attemptsMade = 0;
+            for (int attempt = 0; attempt < maxAttempts; attempt++) {
+                if (attempt > 0) {
+                    usleep(200000); /* 200ms */
+                }
+                attemptsMade = attempt + 1;
+                tcpRc = mb_send_tcp_line("127.0.0.1", cfg->inject_port, injectBuf, (size_t)ilen, 500);
+                if (tcpRc == 0) {
+                    break;
+                }
+            }
             if (tcpRc == 0) {
-                AppendLogNS([NSString stringWithFormat:@"Downlink delivered to imagent 127.0.0.1:%d: %s",
-                             cfg->inject_port, job->text]);
+                AppendLogNS([NSString stringWithFormat:@"Downlink delivered to imagent 127.0.0.1:%d (sender=%s, attempt=%d): %s",
+                             cfg->inject_port, job->sender, attemptsMade, job->text]);
             } else {
-                AppendLogNS([NSString stringWithFormat:@"Downlink delivery to imagent 127.0.0.1:%d failed (text=%s)",
-                             cfg->inject_port, job->text]);
+                AppendLogNS([NSString stringWithFormat:@"Downlink delivery to imagent 127.0.0.1:%d failed after %d attempts (sender=%s, text=%s)",
+                             cfg->inject_port, attemptsMade, job->sender, job->text]);
             }
         }
     }
@@ -662,6 +671,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
         return NO;
     }
     ConfigureLogger(self->_core.log_path);
+    unlink(self->_core.notify_plist_path);
 
     int lockFD = -1;
     if (mb_acquire_pid_lock(self->_core.pid_path, &lockFD) != 0) {

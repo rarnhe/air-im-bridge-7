@@ -74,7 +74,11 @@ static imb_banner_config_t gBannerConfig;
 static imb_banner_queue_t gBannerQueue;
 static imb_banner_phase_t gBannerPhase = IMB_BANNER_PHASE_IDLE;
 static BOOL gBannerAnimating = NO;
+static BOOL gBannerDragging = NO;
+static BOOL gInBridgeBannerUpdate = NO;
+static BOOL gLoggedBannerHierarchy = NO;
 static __weak UIView *gActiveBannerContainerView = nil;
+static __weak UIView *gActiveBannerView = nil;
 static __weak UIViewController *gActiveBannerViewController = nil;
 static BOOL gKeyboardObserversInstalled = NO;
 static BOOL gIsPumpScheduled = NO;
@@ -92,7 +96,19 @@ static void (*orig_SBBannerContainerVC_handlePan)(id, SEL, id) = NULL;
 static void (*orig_SBBannerContainerVC_presentBannerView)(id, SEL, id, id) = NULL;
 static void (*orig_SBBannerContainerVC_dismissBannerWithReason)(id, SEL, NSInteger, id) = NULL;
 static void (*orig_SBBannerContainerVC_tryToDismiss)(id, SEL, BOOL, NSInteger) = NULL;
-static void (*orig_SBBulletinBannerController_dismissBanner)(id, SEL, id, NSInteger) = NULL;
+
+/* iOS 7 SpringBoard banner hooks (SBBannerController / SBBannerContextView) */
+static void (*orig_SBBannerContextView_setFrame)(id, SEL, CGRect) = NULL;
+static void (*orig_SBBannerContextView_setCenter)(id, SEL, CGPoint) = NULL;
+static void (*orig_SBBannerContextView_layoutSubviews)(id, SEL) = NULL;
+static void (*orig_SBBannerContextView_didMoveToWindow)(id, SEL) = NULL;
+
+static CGRect (*orig_SBBannerController_bannerFrameForOrientation)(id, SEL, long long) = NULL;
+static void (*orig_SBBannerController_presentBannerForContext)(id, SEL, id, long long) = NULL;
+static void (*orig_SBBannerController_performTransition)(id, SEL, long long, BOOL, id, long long, id) = NULL;
+static void (*orig_SBBannerController_dismissBannerWithAnimation)(id, SEL, BOOL, long long, BOOL, id) = NULL;
+static void (*orig_SBBannerController_tearDownViewWithReason)(id, SEL, long long) = NULL;
+static void (*orig_SBBannerController_handleBannerPanGesture)(id, SEL, id) = NULL;
 
 static uint64_t CurrentTimeMs(void) {
     struct timeval tv;
@@ -669,9 +685,7 @@ static void TriggerStartSequenceWithDaemon(uint64_t expectedGeneration) {
             usleep(60000);
         }
         if (!triggered && gToggleGeneration == expectedGeneration && ReadToggleState()) {
-            /* Daemon unreachable fallback: directly present sequential "hello" -> "你" -> "成功" */
-            TweakAppendLog(@"Daemon unreachable on trigger; using Tweak sequential fallback");
-            EnqueueSequentialMessages(@"bot@local", @[@"hello", @"你", @"成功"], 1200.0);
+            TweakAppendLog(@"Daemon unreachable on trigger; skipped duplicate bulletin fallback");
         }
     });
 }
@@ -838,6 +852,173 @@ static void ApplyBottomBannerLayout(UIView *container) {
                                   (CGFloat)target.height);
 }
 
+static imb_size_t OrientationAwareScreenSize(void) {
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+    CGFloat w = screenBounds.size.width;
+    CGFloat h = screenBounds.size.height;
+    CGFloat minDim = (w < h) ? w : h;
+    CGFloat maxDim = (w > h) ? w : h;
+    UIInterfaceOrientation orient = UIInterfaceOrientationPortrait;
+    if ([UIApplication sharedApplication]) {
+        orient = [[UIApplication sharedApplication] statusBarOrientation];
+    }
+    if (UIInterfaceOrientationIsLandscape(orient)) {
+        return (imb_size_t){ (double)maxDim, (double)minDim };
+    }
+    return (imb_size_t){ (double)minDim, (double)maxDim };
+}
+
+static CGRect ComputeStripWindowBottomFrame(UIWindow *win, const imb_banner_config_t *cfg) {
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+    CGFloat sw = screenBounds.size.width;
+    CGFloat sh = screenBounds.size.height;
+    CGFloat bw = win.bounds.size.width;
+    CGFloat bh = win.bounds.size.height;
+    CGFloat margin = (CGFloat)imb_banner_effective_margin(cfg);
+
+    UIInterfaceOrientation orient = [UIApplication sharedApplication]
+        ? [[UIApplication sharedApplication] statusBarOrientation]
+        : UIInterfaceOrientationPortrait;
+
+    if (orient == UIInterfaceOrientationPortraitUpsideDown) {
+        CGFloat y = margin;
+        if (y + bh > sh) y = sh - bh;
+        return CGRectMake((sw - bw) * 0.5f, y, bw, bh);
+    }
+    if (orient == UIInterfaceOrientationLandscapeRight) {
+        CGFloat x = sw - bh - margin;
+        if (x < 0.0f) x = 0.0f;
+        return CGRectMake(x, (sh - bw) * 0.5f, bh, bw);
+    }
+    if (orient == UIInterfaceOrientationLandscapeLeft) {
+        CGFloat x = margin;
+        if (x + bh > sw) x = sw - bh;
+        return CGRectMake(x, (sh - bw) * 0.5f, bh, bw);
+    }
+
+    CGFloat y = sh - bh - margin;
+    if (y < 0.0f) y = 0.0f;
+    return CGRectMake((sw - bw) * 0.5f, y, bw, bh);
+}
+
+static void LogBannerHierarchyOnce(UIView *view) {
+    if (gLoggedBannerHierarchy || !view) return;
+    gLoggedBannerHierarchy = YES;
+    UIView *sv = view.superview;
+    UIWindow *win = view.window;
+    UIInterfaceOrientation orient = [UIApplication sharedApplication]
+        ? [[UIApplication sharedApplication] statusBarOrientation]
+        : UIInterfaceOrientationPortrait;
+    TweakAppendLog([NSString stringWithFormat:
+        @"Banner hierarchy: self=%@(frame=%@ bounds=%@) super=%@(frame=%@ bounds=%@) win=%@(frame=%@ bounds=%@) orient=%ld",
+        NSStringFromClass([view class]),
+        NSStringFromCGRect(view.frame),
+        NSStringFromCGRect(view.bounds),
+        sv ? NSStringFromClass([sv class]) : @"nil",
+        sv ? NSStringFromCGRect(sv.frame) : @"nil",
+        sv ? NSStringFromCGRect(sv.bounds) : @"nil",
+        win ? NSStringFromClass([win class]) : @"nil",
+        win ? NSStringFromCGRect(win.frame) : @"nil",
+        win ? NSStringFromCGRect(win.bounds) : @"nil",
+        (long)orient]);
+}
+
+static void EnsureBannerWindowAndClippingSafe(UIView *view) {
+    if (!view) return;
+    UIView *sv = view.superview;
+    if (sv && sv.bounds.size.height < 300.0f) {
+        sv.clipsToBounds = NO;
+    }
+    UIWindow *win = view.window;
+    if (win && win.bounds.size.height > 0.0f && win.bounds.size.height < 200.0f) {
+        win.clipsToBounds = NO;
+        CGRect targetWinFrame = ComputeStripWindowBottomFrame(win, &gBannerConfig);
+        if (!CGRectEqualToRect(win.frame, targetWinFrame)) {
+            BOOL prev = gInBridgeBannerUpdate;
+            gInBridgeBannerUpdate = YES;
+            win.frame = targetWinFrame;
+            gInBridgeBannerUpdate = prev;
+        }
+    }
+}
+
+static imb_size_t ContainerSizeForBannerView(UIView *view, BOOL *outIsStripWindow) {
+    if (outIsStripWindow) *outIsStripWindow = NO;
+    UIView *sv = view ? view.superview : nil;
+    UIWindow *win = view ? view.window : nil;
+    if (win && win.bounds.size.height > 0.0f && win.bounds.size.height < 200.0f) {
+        if (outIsStripWindow) *outIsStripWindow = YES;
+        return (imb_size_t){ (double)win.bounds.size.width, (double)win.bounds.size.height };
+    }
+    if (sv && sv.bounds.size.height >= 300.0f) {
+        return (imb_size_t){ (double)sv.bounds.size.width, (double)sv.bounds.size.height };
+    }
+    if (win && win.bounds.size.height >= 300.0f) {
+        return (imb_size_t){ (double)win.bounds.size.width, (double)win.bounds.size.height };
+    }
+    return OrientationAwareScreenSize();
+}
+
+static CGRect RemapBannerFrameForView(UIView *view, CGRect proposed) {
+    if (proposed.size.height <= 0.0f) {
+        return proposed;
+    }
+    BOOL isStripWindow = NO;
+    imb_size_t cSize = ContainerSizeForBannerView(view, &isStripWindow);
+    imb_rect_t pRect = {
+        (double)proposed.origin.x,
+        (double)proposed.origin.y,
+        (double)proposed.size.width,
+        (double)proposed.size.height
+    };
+    imb_rect_t mapped;
+    if (isStripWindow) {
+        imb_banner_config_t stripCfg = gBannerConfig;
+        stripCfg.bottom_margin = 0.0;
+        stripCfg.keyboard_height = 0.0;
+        mapped = imb_banner_remap_top_frame_to_bottom(pRect, cSize, &stripCfg);
+    } else {
+        mapped = imb_banner_remap_top_frame_to_bottom(pRect, cSize, &gBannerConfig);
+    }
+    return CGRectMake((CGFloat)mapped.x,
+                      (CGFloat)mapped.y,
+                      (CGFloat)mapped.width,
+                      (CGFloat)mapped.height);
+}
+
+static void SetBannerViewFrameDirect(UIView *view, CGRect frame) {
+    if (!view) return;
+    BOOL prev = gInBridgeBannerUpdate;
+    gInBridgeBannerUpdate = YES;
+    view.frame = frame;
+    gInBridgeBannerUpdate = prev;
+}
+
+static void ApplyIOS7BannerShownLayout(UIView *bannerView) {
+    if (!bannerView || gBannerDragging) return;
+    if (gBannerPhase == IMB_BANNER_PHASE_DISMISSING || gBannerPhase == IMB_BANNER_PHASE_IDLE) {
+        return;
+    }
+    EnsureBannerWindowAndClippingSafe(bannerView);
+    CGRect cur = bannerView.frame;
+    if (cur.size.height <= 0.0f) return;
+
+    BOOL isStripWindow = NO;
+    imb_size_t cSize = ContainerSizeForBannerView(bannerView, &isStripWindow);
+    if (isStripWindow) {
+        if (cur.origin.y < 0.0f) {
+            cur.origin.y = 0.0f;
+            SetBannerViewFrameDirect(bannerView, cur);
+        }
+        return;
+    }
+    double shownY = imb_banner_compute_shown_y(cSize, (double)cur.size.height, &gBannerConfig);
+    if (fabs((double)cur.origin.y - shownY) > 0.5) {
+        cur.origin.y = (CGFloat)shownY;
+        SetBannerViewFrameDirect(bannerView, cur);
+    }
+}
+
 static void HandleKeyboardNotification(NSNotification *note, BOOL showing) {
     NSDictionary *info = note.userInfo;
     CGRect kbScreenFrame = CGRectZero;
@@ -846,32 +1027,55 @@ static void HandleKeyboardNotification(NSNotification *note, BOOL showing) {
     }
 
     UIView *container = gActiveBannerContainerView;
-    if (!showing || !container || CGRectIsEmpty(kbScreenFrame)) {
-        gBannerConfig.keyboard_height = showing ? (double)kbScreenFrame.size.height : 0.0;
+    UIView *ios7Banner = gActiveBannerView;
+    UIView *refView = container ?: (ios7Banner.window ?: ios7Banner.superview);
+
+    if (!showing || CGRectIsEmpty(kbScreenFrame)) {
+        gBannerConfig.keyboard_height = 0.0;
+    } else if (!refView) {
+        gBannerConfig.keyboard_height = (double)kbScreenFrame.size.height;
     } else {
-        CGRect kbInContainer = [container convertRect:kbScreenFrame fromView:nil];
-        imb_rect_t cRect = {
-            (double)container.bounds.origin.x,
-            (double)container.bounds.origin.y,
-            (double)container.bounds.size.width,
-            (double)container.bounds.size.height
-        };
-        imb_rect_t kRect = {
-            (double)kbInContainer.origin.x,
-            (double)kbInContainer.origin.y,
-            (double)kbInContainer.size.width,
-            (double)kbInContainer.size.height
-        };
-        gBannerConfig.keyboard_height = imb_banner_keyboard_overlap_height(cRect, kRect, YES);
+        UIView *coordView = (refView.bounds.size.height >= 300.0f) ? refView : (refView.window ?: refView);
+        if (coordView && coordView.bounds.size.height >= 300.0f) {
+            CGRect kbInContainer = [coordView convertRect:kbScreenFrame fromView:nil];
+            imb_rect_t cRect = {
+                (double)coordView.bounds.origin.x,
+                (double)coordView.bounds.origin.y,
+                (double)coordView.bounds.size.width,
+                (double)coordView.bounds.size.height
+            };
+            imb_rect_t kRect = {
+                (double)kbInContainer.origin.x,
+                (double)kbInContainer.origin.y,
+                (double)kbInContainer.size.width,
+                (double)kbInContainer.size.height
+            };
+            gBannerConfig.keyboard_height = imb_banner_keyboard_overlap_height(cRect, kRect, YES);
+        } else {
+            imb_size_t scr = OrientationAwareScreenSize();
+            UIInterfaceOrientation orient = [UIApplication sharedApplication]
+                ? [[UIApplication sharedApplication] statusBarOrientation]
+                : UIInterfaceOrientationPortrait;
+            double kbH = UIInterfaceOrientationIsLandscape(orient)
+                ? (double)kbScreenFrame.size.width
+                : (double)kbScreenFrame.size.height;
+            if (kbH > scr.height * 0.7) kbH = (double)kbScreenFrame.size.height;
+            gBannerConfig.keyboard_height = kbH;
+        }
+    }
+
+    NSTimeInterval dur = 0.25;
+    if (info[UIKeyboardAnimationDurationUserInfoKey]) {
+        dur = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
     }
 
     if (container && gBannerPhase == IMB_BANNER_PHASE_SHOWN) {
-        NSTimeInterval dur = 0.25;
-        if (info[UIKeyboardAnimationDurationUserInfoKey]) {
-            dur = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
-        }
         [UIView animateWithDuration:dur animations:^{
             ApplyBottomBannerLayout(container);
+        }];
+    } else if (ios7Banner && (gBannerPhase == IMB_BANNER_PHASE_SHOWN || gBannerPhase == IMB_BANNER_PHASE_PRESENTING)) {
+        [UIView animateWithDuration:dur animations:^{
+            ApplyIOS7BannerShownLayout(ios7Banner);
         }];
     }
 }
@@ -934,6 +1138,8 @@ static void AnimateBottomBannerOut(UIView *container, UIView *bannerView, BOOL f
     }];
 }
 
+static void DismissIOS7BannerController(id controller);
+
 static void DismissActiveBannerFromController(id controllerOrView, UIView *container, UIView *bannerView) {
     gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
     CGFloat currentY = bannerView ? bannerView.frame.origin.y : 0.0f;
@@ -962,13 +1168,7 @@ static void DismissActiveBannerFromController(id controllerOrView, UIView *conta
     }
 
     AnimateBottomBannerOut(container, bannerView, YES, nil);
-    Class bannerCtrlCls = objc_getClass("SBBulletinBannerController");
-    if (bannerCtrlCls && [bannerCtrlCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
-        id ctrl = [bannerCtrlCls sharedInstanceIfExists];
-        if (ctrl && [ctrl respondsToSelector:@selector(_dismissBanner:withReason:)]) {
-            [ctrl _dismissBanner:nil withReason:1];
-        }
-    }
+    DismissIOS7BannerController(nil);
 }
 
 static BOOL ProcessBottomBannerPan(id selfObj, UIPanGestureRecognizer *pan) {
@@ -1210,21 +1410,281 @@ static void hook_SBBannerContainerVC_tryToDismiss(id self, SEL _cmd, BOOL animat
     }
 }
 
-static void hook_SBBulletinBannerController_dismissBanner(id self, SEL _cmd, id banner, NSInteger reason) {
-    gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
-    if (orig_SBBulletinBannerController_dismissBanner) {
-        orig_SBBulletinBannerController_dismissBanner(self, _cmd, banner, reason);
+static imb_size_t OrientationScreenSizeForOrientation(long long orientation) {
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+    CGFloat w = screenBounds.size.width;
+    CGFloat h = screenBounds.size.height;
+    CGFloat minDim = (w < h) ? w : h;
+    CGFloat maxDim = (w > h) ? w : h;
+    if (UIInterfaceOrientationIsLandscape((UIInterfaceOrientation)orientation)) {
+        return (imb_size_t){ (double)maxDim, (double)minDim };
     }
-    UIView *container = gActiveBannerContainerView;
-    UIView *bv = container ? ExtractBannerSubview(container) : nil;
-    if (container && bv && !gBannerAnimating) {
-        AnimateBottomBannerOut(container, bv, YES, nil);
-    } else if (!bv) {
-        gBannerPhase = IMB_BANNER_PHASE_IDLE;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            imb_banner_queue_on_dismissed(&gBannerQueue, CurrentTimeMs(), 180);
-            PumpNextQueuedBanner();
+    return (imb_size_t){ (double)minDim, (double)maxDim };
+}
+
+static UIView *GetBannerViewFromSBBannerController(id ctrl) {
+    if (!ctrl) return nil;
+    Ivar ivar = class_getInstanceVariable(object_getClass(ctrl), "_bannerView");
+    if (ivar) {
+        id v = object_getIvar(ctrl, ivar);
+        if ([v isKindOfClass:[UIView class]]) {
+            return (UIView *)v;
+        }
+    }
+    return nil;
+}
+
+static UIView *ActiveIOS7BannerViewForPan(id controllerOrView, UIPanGestureRecognizer *pan) {
+    UIView *candidate = GetBannerViewFromSBBannerController(controllerOrView);
+    if (!candidate) {
+        candidate = gActiveBannerView;
+    }
+    if (!candidate && pan && pan.view) {
+        Class ctxCls = objc_getClass("SBBannerContextView");
+        for (UIView *cur = pan.view; cur != nil; cur = cur.superview) {
+            if (ctxCls && [cur isKindOfClass:ctxCls]) {
+                candidate = cur;
+                break;
+            }
+        }
+    }
+    return candidate;
+}
+
+static void DismissIOS7BannerController(id controller) {
+    id ctrl = controller;
+    if (!ctrl) {
+        Class bannerCtrlCls = objc_getClass("SBBannerController");
+        if (bannerCtrlCls && [bannerCtrlCls respondsToSelector:@selector(sharedInstanceIfExists)]) {
+            ctrl = [bannerCtrlCls sharedInstanceIfExists];
+        }
+    }
+    SEL disFullSel = NSSelectorFromString(@"_dismissBannerWithAnimation:reason:forceEvenIfBusy:completion:");
+    if (ctrl && [ctrl respondsToSelector:disFullSel]) {
+        ((void (*)(id, SEL, BOOL, long long, BOOL, id))[ctrl methodForSelector:disFullSel])(
+            ctrl, disFullSel, YES, 1LL, NO, nil);
+        return;
+    }
+    SEL disSel = NSSelectorFromString(@"dismissBannerWithAnimation:reason:");
+    if (ctrl && [ctrl respondsToSelector:disSel]) {
+        ((void (*)(id, SEL, BOOL, long long))[ctrl methodForSelector:disSel])(
+            ctrl, disSel, YES, 1LL);
+    }
+}
+
+static BOOL ProcessIOS7BannerPan(id controllerOrView, UIPanGestureRecognizer *pan) {
+    if (![pan isKindOfClass:[UIPanGestureRecognizer class]]) {
+        return NO;
+    }
+    UIView *bannerView = ActiveIOS7BannerViewForPan(controllerOrView, pan);
+    if (!bannerView) {
+        return NO;
+    }
+    UIView *coordView = bannerView.superview ?: bannerView.window;
+    if (!coordView) {
+        return NO;
+    }
+
+    EnsureKeyboardObserversInstalled();
+    BOOL isStripWindow = NO;
+    imb_size_t cSize = ContainerSizeForBannerView(bannerView, &isStripWindow);
+    double shownY = isStripWindow
+        ? 0.0
+        : imb_banner_compute_shown_y(cSize, (double)bannerView.frame.size.height, &gBannerConfig);
+
+    CGPoint translation = [pan translationInView:coordView];
+    CGPoint velocity = [pan velocityInView:coordView];
+
+    if (pan.state == UIGestureRecognizerStateBegan) {
+        gBannerDragging = YES;
+        return YES;
+    }
+    if (pan.state == UIGestureRecognizerStateChanged) {
+        gBannerDragging = YES;
+        CGRect f = bannerView.frame;
+        f.origin.y = (CGFloat)imb_banner_clamp_drag_y(shownY, (double)translation.y);
+        SetBannerViewFrameDirect(bannerView, f);
+        return YES;
+    }
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        gBannerDragging = NO;
+        if (imb_banner_should_dismiss_for_pan((double)translation.y,
+                                              (double)velocity.y,
+                                              gBannerConfig.dismiss_swipe_threshold)) {
+            gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
+            DismissIOS7BannerController(controllerOrView);
+        } else {
+            [UIView animateWithDuration:0.20 animations:^{
+                CGRect f = bannerView.frame;
+                f.origin.y = (CGFloat)shownY;
+                SetBannerViewFrameDirect(bannerView, f);
+            }];
+        }
+        return YES;
+    }
+    return YES;
+}
+
+static void hook_SBBannerContextView_setFrame(id self, SEL _cmd, CGRect frame) {
+    UIView *v = (UIView *)self;
+    gActiveBannerView = v;
+    if (gInBridgeBannerUpdate || gBannerDragging) {
+        if (orig_SBBannerContextView_setFrame) {
+            orig_SBBannerContextView_setFrame(self, _cmd, frame);
+        }
+        return;
+    }
+    CGRect mapped = RemapBannerFrameForView(v, frame);
+    BOOL prev = gInBridgeBannerUpdate;
+    gInBridgeBannerUpdate = YES;
+    if (orig_SBBannerContextView_setFrame) {
+        orig_SBBannerContextView_setFrame(self, _cmd, mapped);
+    }
+    gInBridgeBannerUpdate = prev;
+}
+
+static void hook_SBBannerContextView_setCenter(id self, SEL _cmd, CGPoint center) {
+    UIView *v = (UIView *)self;
+    gActiveBannerView = v;
+    if (gInBridgeBannerUpdate || gBannerDragging) {
+        if (orig_SBBannerContextView_setCenter) {
+            orig_SBBannerContextView_setCenter(self, _cmd, center);
+        }
+        return;
+    }
+    CGRect bounds = v.bounds;
+    CGRect proposed = CGRectMake(center.x - bounds.size.width * 0.5f,
+                                 center.y - bounds.size.height * 0.5f,
+                                 bounds.size.width,
+                                 bounds.size.height);
+    CGRect mapped = RemapBannerFrameForView(v, proposed);
+    CGPoint mappedCenter = CGPointMake(mapped.origin.x + mapped.size.width * 0.5f,
+                                       mapped.origin.y + mapped.size.height * 0.5f);
+    BOOL prev = gInBridgeBannerUpdate;
+    gInBridgeBannerUpdate = YES;
+    if (orig_SBBannerContextView_setCenter) {
+        orig_SBBannerContextView_setCenter(self, _cmd, mappedCenter);
+    }
+    gInBridgeBannerUpdate = prev;
+}
+
+static void hook_SBBannerContextView_layoutSubviews(id self, SEL _cmd) {
+    if (orig_SBBannerContextView_layoutSubviews) {
+        orig_SBBannerContextView_layoutSubviews(self, _cmd);
+    }
+    UIView *v = (UIView *)self;
+    gActiveBannerView = v;
+    EnsureKeyboardObserversInstalled();
+    LogBannerHierarchyOnce(v);
+    EnsureBannerWindowAndClippingSafe(v);
+    if (!gBannerDragging && !gBannerAnimating && gBannerPhase != IMB_BANNER_PHASE_DISMISSING) {
+        BOOL isStrip = NO;
+        imb_size_t cSize = ContainerSizeForBannerView(v, &isStrip);
+        if (!isStrip && v.frame.origin.y >= 0.0f && v.frame.origin.y < (CGFloat)(cSize.height * 0.5)) {
+            if (gBannerPhase == IMB_BANNER_PHASE_IDLE) {
+                gBannerPhase = IMB_BANNER_PHASE_SHOWN;
+            }
+            ApplyIOS7BannerShownLayout(v);
+        }
+    }
+}
+
+static void hook_SBBannerContextView_didMoveToWindow(id self, SEL _cmd) {
+    if (orig_SBBannerContextView_didMoveToWindow) {
+        orig_SBBannerContextView_didMoveToWindow(self, _cmd);
+    }
+    UIView *v = (UIView *)self;
+    if (!v.window) return;
+    gActiveBannerView = v;
+    EnsureKeyboardObserversInstalled();
+    LogBannerHierarchyOnce(v);
+    EnsureBannerWindowAndClippingSafe(v);
+    if (gBannerPhase == IMB_BANNER_PHASE_IDLE) {
+        gBannerPhase = IMB_BANNER_PHASE_PRESENTING;
+    }
+    CGRect remapped = RemapBannerFrameForView(v, v.frame);
+    if (!CGRectEqualToRect(remapped, v.frame)) {
+        SetBannerViewFrameDirect(v, remapped);
+    }
+}
+
+static CGRect hook_SBBannerController_bannerFrameForOrientation(id self, SEL _cmd, long long orientation) {
+    CGRect origFrame = orig_SBBannerController_bannerFrameForOrientation
+        ? orig_SBBannerController_bannerFrameForOrientation(self, _cmd, orientation)
+        : CGRectZero;
+    if (origFrame.size.height <= 0.0f) {
+        return origFrame;
+    }
+    imb_size_t orientedSize = OrientationScreenSizeForOrientation(orientation);
+    imb_rect_t proposed = {
+        (double)origFrame.origin.x,
+        (double)origFrame.origin.y,
+        (double)origFrame.size.width,
+        (double)origFrame.size.height
+    };
+    imb_rect_t mapped = imb_banner_remap_top_frame_to_bottom(proposed, orientedSize, &gBannerConfig);
+    return CGRectMake((CGFloat)mapped.x,
+                      (CGFloat)mapped.y,
+                      (CGFloat)mapped.width,
+                      (CGFloat)mapped.height);
+}
+
+static void hook_SBBannerController_presentBannerForContext(id self, SEL _cmd, id context, long long reason) {
+    EnsureKeyboardObserversInstalled();
+    gBannerPhase = IMB_BANNER_PHASE_PRESENTING;
+    if (orig_SBBannerController_presentBannerForContext) {
+        orig_SBBannerController_presentBannerForContext(self, _cmd, context, reason);
+    }
+    UIView *bv = GetBannerViewFromSBBannerController(self);
+    if (bv) {
+        gActiveBannerView = bv;
+        LogBannerHierarchyOnce(bv);
+        EnsureBannerWindowAndClippingSafe(bv);
+    }
+}
+
+static void hook_SBBannerController_performTransition(id self, SEL _cmd, long long transition, BOOL animated, id context, long long reason, id completion) {
+    UIView *bv = GetBannerViewFromSBBannerController(self);
+    if (bv) {
+        gActiveBannerView = bv;
+        LogBannerHierarchyOnce(bv);
+        EnsureBannerWindowAndClippingSafe(bv);
+    }
+    if (orig_SBBannerController_performTransition) {
+        orig_SBBannerController_performTransition(self, _cmd, transition, animated, context, reason, completion);
+    }
+    if (gBannerPhase == IMB_BANNER_PHASE_PRESENTING) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gBannerPhase == IMB_BANNER_PHASE_PRESENTING) {
+                gBannerPhase = IMB_BANNER_PHASE_SHOWN;
+            }
         });
+    }
+}
+
+static void hook_SBBannerController_dismissBannerWithAnimation(id self, SEL _cmd, BOOL animated, long long reason, BOOL forceEvenIfBusy, id completion) {
+    gBannerPhase = IMB_BANNER_PHASE_DISMISSING;
+    if (orig_SBBannerController_dismissBannerWithAnimation) {
+        orig_SBBannerController_dismissBannerWithAnimation(self, _cmd, animated, reason, forceEvenIfBusy, completion);
+    }
+}
+
+static void hook_SBBannerController_tearDownViewWithReason(id self, SEL _cmd, long long reason) {
+    if (orig_SBBannerController_tearDownViewWithReason) {
+        orig_SBBannerController_tearDownViewWithReason(self, _cmd, reason);
+    }
+    gBannerDragging = NO;
+    gBannerPhase = IMB_BANNER_PHASE_IDLE;
+    imb_banner_queue_on_dismissed(&gBannerQueue, CurrentTimeMs(), 180);
+    PumpNextQueuedBanner();
+}
+
+static void hook_SBBannerController_handleBannerPanGesture(id self, SEL _cmd, id pan) {
+    if (ProcessIOS7BannerPan(self, (UIPanGestureRecognizer *)pan)) {
+        return;
+    }
+    if (orig_SBBannerController_handleBannerPanGesture) {
+        orig_SBBannerController_handleBannerPanGesture(self, _cmd, pan);
     }
 }
 
@@ -1475,9 +1935,32 @@ static void ImagentBridgeTweakInit(void) {
                              (IMP)hook_SBBannerContainerVC_tryToDismiss, (IMP *)&orig_SBBannerContainerVC_tryToDismiss);
     }
 
-    Class bannerCtrlCls = objc_getClass("SBBulletinBannerController");
-    if (bannerCtrlCls) {
-        InstallHookIfPresent(bannerCtrlCls, NSSelectorFromString(@"_dismissBanner:withReason:"),
-                             (IMP)hook_SBBulletinBannerController_dismissBanner, (IMP *)&orig_SBBulletinBannerController_dismissBanner);
+    /* iOS 7 Bottom Banner Hooks (SBBannerController + SBBannerContextView) */
+    Class ctxBannerCls = objc_getClass("SBBannerContextView");
+    if (ctxBannerCls) {
+        InstallHookIfPresent(ctxBannerCls, @selector(setFrame:),
+                             (IMP)hook_SBBannerContextView_setFrame, (IMP *)&orig_SBBannerContextView_setFrame);
+        InstallHookIfPresent(ctxBannerCls, @selector(setCenter:),
+                             (IMP)hook_SBBannerContextView_setCenter, (IMP *)&orig_SBBannerContextView_setCenter);
+        InstallHookIfPresent(ctxBannerCls, @selector(layoutSubviews),
+                             (IMP)hook_SBBannerContextView_layoutSubviews, (IMP *)&orig_SBBannerContextView_layoutSubviews);
+        InstallHookIfPresent(ctxBannerCls, @selector(didMoveToWindow),
+                             (IMP)hook_SBBannerContextView_didMoveToWindow, (IMP *)&orig_SBBannerContextView_didMoveToWindow);
+    }
+
+    Class sbBannerCtrlCls = objc_getClass("SBBannerController");
+    if (sbBannerCtrlCls) {
+        InstallHookIfPresent(sbBannerCtrlCls, NSSelectorFromString(@"_bannerFrameForOrientation:"),
+                             (IMP)hook_SBBannerController_bannerFrameForOrientation, (IMP *)&orig_SBBannerController_bannerFrameForOrientation);
+        InstallHookIfPresent(sbBannerCtrlCls, NSSelectorFromString(@"_presentBannerForContext:reason:"),
+                             (IMP)hook_SBBannerController_presentBannerForContext, (IMP *)&orig_SBBannerController_presentBannerForContext);
+        InstallHookIfPresent(sbBannerCtrlCls, NSSelectorFromString(@"_performTransition:withAnimation:context:reason:completion:"),
+                             (IMP)hook_SBBannerController_performTransition, (IMP *)&orig_SBBannerController_performTransition);
+        InstallHookIfPresent(sbBannerCtrlCls, NSSelectorFromString(@"_dismissBannerWithAnimation:reason:forceEvenIfBusy:completion:"),
+                             (IMP)hook_SBBannerController_dismissBannerWithAnimation, (IMP *)&orig_SBBannerController_dismissBannerWithAnimation);
+        InstallHookIfPresent(sbBannerCtrlCls, NSSelectorFromString(@"_tearDownViewWithReason:"),
+                             (IMP)hook_SBBannerController_tearDownViewWithReason, (IMP *)&orig_SBBannerController_tearDownViewWithReason);
+        InstallHookIfPresent(sbBannerCtrlCls, NSSelectorFromString(@"_handleBannerPanGesture:"),
+                             (IMP)hook_SBBannerController_handleBannerPanGesture, (IMP *)&orig_SBBannerController_handleBannerPanGesture);
     }
 }

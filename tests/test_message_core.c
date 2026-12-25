@@ -180,9 +180,49 @@ static void test_env_and_state_file(void) {
     unsetenv("IMAGENT_INJECT_PORT");
 }
 
+static void test_reachability_and_outgoing_account_policy(void) {
+    /* iMessage/Madrid vs FaceTime/SMS/Alloy/GameCenter service filtering */
+    assert(imb_is_imessage_service_name("com.apple.madrid") == true);
+    assert(imb_is_imessage_service_name("iMessage") == true);
+    assert(imb_is_imessage_service_name(NULL) == true);
+    assert(imb_is_imessage_service_name("") == true);
+    assert(imb_is_imessage_service_name("com.apple.ess") == false);
+    assert(imb_is_imessage_service_name("FaceTime") == false);
+    assert(imb_is_imessage_service_name("SMS") == false);
+    assert(imb_is_imessage_service_name("com.apple.private.alloy.photostream") == false);
+    assert(imb_is_imessage_service_name("GameCenter") == false);
+
+    /* Local virtual handle detection */
+    assert(imb_is_local_virtual_handle("bot@local") == true);
+    assert(imb_is_local_virtual_handle("alice@local") == true);
+    assert(imb_is_local_virtual_handle("iMessage;-;test@local") == true);
+    assert(imb_is_local_virtual_handle("local:assistant") == true);
+    assert(imb_is_local_virtual_handle("bot") == true);
+    assert(imb_is_local_virtual_handle("imagent-bridge") == true);
+    assert(imb_is_local_virtual_handle("@local") == false);
+    assert(imb_is_local_virtual_handle("friend@icloud.com") == false);
+
+    /* Account-aware outgoing interception */
+    assert(imb_should_intercept_outgoing_for_account(false, false, "bot@local", NULL, "hi") == false);
+    assert(imb_should_intercept_outgoing_for_account(true, false, "bot@local", NULL, "") == false);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "bot@local", NULL, "hi") == true);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "alice@local", NULL, "hi") == true);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "friend@icloud.com", NULL, "hi") == false);
+    /* No real Apple ID logged in -> intercept any virtual recipient locally instead of failing */
+    assert(imb_should_intercept_outgoing_for_account(true, false, "friend@icloud.com", NULL, "hi") == true);
+
+    /* Outgoing delivered FZMessage flags preserve existing bits */
+    uint64_t f = imb_compute_outgoing_delivered_flags(1ULL << 15);
+    assert((f & (1ULL << 15)) != 0);
+    assert((f & IMB_FZ_FLAG_FINISHED) != 0);
+    assert((f & IMB_FZ_FLAG_DELIVERED) != 0);
+    assert((f & IMB_FZ_FLAG_FROM_ME) != 0);
+}
+
 int main(void) {
     test_account_activation_state_machine();
     test_bot_handle_and_outgoing_routing();
+    test_reachability_and_outgoing_account_policy();
     test_uplink_json_and_http_post();
     test_downlink_json_parsing_and_fz_message_spec();
     test_env_and_state_file();

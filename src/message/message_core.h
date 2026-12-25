@@ -17,12 +17,14 @@ extern "C" {
 
 #define IMB_REG_STATUS_REGISTERED 5
 #define IMB_LOGIN_STATUS_LOGGED_IN 4
+#define IMB_IDS_STATUS_VALID 1
 
 /* iOS 7 FZMessage flags bitmask constants */
 #define IMB_FZ_FLAG_FINISHED  (1ULL << 0)
 #define IMB_FZ_FLAG_DELIVERED (1ULL << 1)
 #define IMB_FZ_FLAG_FROM_ME   (1ULL << 2)
 #define IMB_FZ_FLAG_INCOMING_DEFAULT (IMB_FZ_FLAG_FINISHED | IMB_FZ_FLAG_DELIVERED)
+#define IMB_FZ_FLAG_OUTGOING_DELIVERED (IMB_FZ_FLAG_FINISHED | IMB_FZ_FLAG_DELIVERED | IMB_FZ_FLAG_FROM_ME)
 
 typedef struct {
     bool bridge_enabled;
@@ -59,13 +61,21 @@ int imb_read_bridge_state_from_dir(const char *dir_path);
 /* Stage 1: iMessage account spoofing & login wizard bypass */
 void imb_eval_account_state(const imb_account_raw_state_t *raw, imb_account_effective_state_t *out);
 bool imb_should_spoof_capability(bool bridge_enabled, const char *capability_name);
+bool imb_is_imessage_service_name(const char *service_name);
 
 /* Stage 2: Outgoing bot@local routing & uplink serialization */
 bool imb_is_bot_handle(const char *handle);
+bool imb_is_local_virtual_handle(const char *handle);
 bool imb_should_intercept_outgoing(bool bridge_enabled,
                                    const char *recipient,
                                    const char *chat_guid,
                                    const char *text);
+bool imb_should_intercept_outgoing_for_account(bool bridge_enabled,
+                                               bool has_real_account,
+                                               const char *recipient,
+                                               const char *chat_guid,
+                                               const char *text);
+uint64_t imb_compute_outgoing_delivered_flags(uint64_t existing_flags);
 
 int imb_json_escape_string(const char *src, char *dst, size_t dst_cap);
 int imb_build_uplink_json(const char *recipient,

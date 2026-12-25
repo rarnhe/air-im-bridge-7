@@ -76,6 +76,9 @@ void imb_banner_compute_transition(imb_size_t container_bounds_size,
                                    bool presenting,
                                    double *out_start_y,
                                    double *out_end_y);
+imb_rect_t imb_banner_remap_top_frame_to_bottom(imb_rect_t proposed,
+                                                imb_size_t container_size,
+                                                const imb_banner_config_t *cfg);
 
 /* Keyboard overlap calculation */
 double imb_banner_keyboard_overlap_height(imb_rect_t container_bounds,

@@ -145,12 +145,75 @@ static void test_sequential_queue_hello_ni_chenggong(void) {
     assert(imb_banner_queue_on_ready_to_present(&q, 5500, &item) == false);
 }
 
+static void test_remap_top_frame_to_bottom(void) {
+    imb_banner_config_t cfg;
+    imb_banner_config_init(&cfg);
+
+    /* 1. iPad Air Portrait: 768 x 1024, banner 768 x 68 */
+    imb_size_t portrait = {768.0, 1024.0};
+    imb_rect_t hidden_top_p = {0.0, -68.0, 768.0, 68.0};
+    imb_rect_t remapped_enter_p = imb_banner_remap_top_frame_to_bottom(hidden_top_p, portrait, &cfg);
+    assert(approx_eq(remapped_enter_p.x, 0.0));
+    assert(approx_eq(remapped_enter_p.y, 1024.0));
+    assert(approx_eq(remapped_enter_p.width, 768.0));
+    assert(approx_eq(remapped_enter_p.height, 68.0));
+
+    imb_rect_t shown_top_p = {0.0, 0.0, 768.0, 68.0};
+    imb_rect_t remapped_shown_p = imb_banner_remap_top_frame_to_bottom(shown_top_p, portrait, &cfg);
+    /* 1024 - 68 - 24 = 932 */
+    assert(approx_eq(remapped_shown_p.x, 0.0));
+    assert(approx_eq(remapped_shown_p.y, 932.0));
+    assert(approx_eq(remapped_shown_p.width, 768.0));
+    assert(approx_eq(remapped_shown_p.height, 68.0));
+
+    /* Idempotency when already at bottom (shown and hidden) */
+    imb_rect_t idem_shown_p = imb_banner_remap_top_frame_to_bottom(remapped_shown_p, portrait, &cfg);
+    assert(approx_eq(idem_shown_p.y, 932.0));
+    imb_rect_t idem_hidden_p = imb_banner_remap_top_frame_to_bottom(remapped_enter_p, portrait, &cfg);
+    assert(approx_eq(idem_hidden_p.y, 1024.0));
+    /* Relative hidden offset CGRectOffset(shown, 0, -h) -> containerH */
+    imb_rect_t rel_hidden_p = {0.0, 932.0 - 68.0, 768.0, 68.0};
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(rel_hidden_p, portrait, &cfg).y, 1024.0));
+
+    /* 2. iPad Air Landscape: 1024 x 768, centered banner 560 x 68 */
+    imb_size_t landscape = {1024.0, 768.0};
+    imb_rect_t hidden_top_l = {232.0, -68.0, 560.0, 68.0};
+    imb_rect_t remapped_enter_l = imb_banner_remap_top_frame_to_bottom(hidden_top_l, landscape, &cfg);
+    assert(approx_eq(remapped_enter_l.x, 232.0));
+    assert(approx_eq(remapped_enter_l.y, 768.0));
+
+    imb_rect_t shown_top_l = {232.0, 0.0, 560.0, 68.0};
+    imb_rect_t remapped_shown_l = imb_banner_remap_top_frame_to_bottom(shown_top_l, landscape, &cfg);
+    /* 768 - 68 - 24 = 676 */
+    assert(approx_eq(remapped_shown_l.x, 232.0));
+    assert(approx_eq(remapped_shown_l.y, 676.0));
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(remapped_shown_l, landscape, &cfg).y, 676.0));
+    imb_rect_t rel_hidden_l = {232.0, 676.0 - 68.0, 560.0, 68.0};
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(rel_hidden_l, landscape, &cfg).y, 768.0));
+
+    /* 3. Keyboard avoidance + idempotency + relative hidden offset */
+    cfg.keyboard_height = 264.0;
+    imb_rect_t remapped_kb_p = imb_banner_remap_top_frame_to_bottom(shown_top_p, portrait, &cfg);
+    /* 1024 - 68 - (24 + 264) = 668 */
+    assert(approx_eq(remapped_kb_p.y, 668.0));
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(remapped_kb_p, portrait, &cfg).y, 668.0));
+    imb_rect_t rel_hidden_kb_p = {0.0, 668.0 - 68.0, 768.0, 68.0};
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(rel_hidden_kb_p, portrait, &cfg).y, 1024.0));
+
+    cfg.keyboard_height = 352.0;
+    imb_rect_t remapped_kb_l = imb_banner_remap_top_frame_to_bottom(shown_top_l, landscape, &cfg);
+    /* 768 - 68 - (24 + 352) = 324 (< 384 half height, still idempotent) */
+    assert(approx_eq(remapped_kb_l.y, 324.0));
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(remapped_kb_l, landscape, &cfg).y, 324.0));
+}
+
 int main(void) {
     test_ipad_portrait_and_landscape_layout();
     test_entrance_and_dismissal_transitions();
     test_keyboard_avoidance();
     test_swipe_down_gesture_threshold();
     test_sequential_queue_hello_ni_chenggong();
+    test_remap_top_frame_to_bottom();
     printf("[PASS] test_banner_core: all assertions passed.\n");
     return 0;
 }
