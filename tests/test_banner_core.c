@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../src/tweak/banner_core.h"
+#include "../src/springboard/banner_core.h"
 
 static bool approx_eq(double a, double b) {
     return fabs(a - b) < 1e-6;

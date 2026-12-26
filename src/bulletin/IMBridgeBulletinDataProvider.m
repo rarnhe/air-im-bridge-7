@@ -10,10 +10,10 @@
 #include <time.h>
 #include <unistd.h>
 
-static NSString *const kMessageSectionID = @"com.local.imagentbridge.bulletin";
-static NSString *const kDefaultBridgeDir = @"/var/mobile/MessageBridge";
-static const char *kNotifySignal = "com.local.imagentbridge.notify";
-static const char *kNotifyBBPluginActive = "com.local.imagentbridge.bbplugin";
+static NSString *const kMessageSectionID = @"com.local.imbridge.bulletin";
+static NSString *const kDefaultBridgeDir = @"/var/mobile/Library/IMBridge";
+static const char *kNotifySignal = "com.local.imbridge.notify";
+static const char *kNotifyBBPluginActive = "com.local.imbridge.bbplugin";
 static NSString *const kLocalhostUrl = @"http://127.0.0.1:8788/";
 static const NSUInteger kMaxStoredBulletins = 32;
 
@@ -21,7 +21,7 @@ typedef void (*BBDataProviderAddBulletinFn)(id dataProvider, id bulletinRequest)
 typedef void (*BBDataProviderAddBulletinForDestinationsFn)(id dataProvider, id bulletinRequest, unsigned long long destinations);
 
 static NSString *GetBridgeDirPath(void) {
-    const char *env = getenv("MESSAGE_BRIDGE_DIR");
+    const char *env = getenv("IMBRIDGE_DIR");
     if (env && env[0] != '\0') {
         NSString *p = [NSString stringWithUTF8String:env];
         if (p.length > 0) return p;
@@ -30,15 +30,15 @@ static NSString *GetBridgeDirPath(void) {
 }
 
 static NSString *GetNotifyPlistPath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@".notify.plist"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"notify.plist"];
 }
 
 static NSString *GetBulletinsStorePath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@".bulletins.plist"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"bulletins.plist"];
 }
 
 static NSString *GetDaemonLogPath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@"daemon.log"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"imbridged.log"];
 }
 
 static void BBPluginLog(NSString *msg) {
@@ -50,7 +50,7 @@ static void BBPluginLog(NSString *msg) {
     localtime_r(&now, &tmBuf);
     char ts[32];
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-    fprintf(fp, "%s [BBPlugin] %s\n", ts, [msg UTF8String] ?: "");
+    fprintf(fp, "%s [imbridge:BBPlugin] %s\n", ts, [msg UTF8String] ?: "");
     fclose(fp);
 }
 
@@ -61,7 +61,7 @@ static void EnsureBulletinBoardLoaded(void) {
     });
 }
 
-@interface MessageBulletinDataProvider : NSObject <BBDataProvider>
+@interface IMBridgeBulletinDataProvider : NSObject <BBDataProvider>
 @property (nonatomic, strong) NSLock *recordsLock;
 @property (nonatomic, strong) NSMutableArray *records;
 @property (nonatomic, strong) dispatch_queue_t deliveryQueue;
@@ -69,7 +69,7 @@ static void EnsureBulletinBoardLoaded(void) {
 @property (nonatomic, assign) int activeStateToken;
 @end
 
-@implementation MessageBulletinDataProvider
+@implementation IMBridgeBulletinDataProvider
 
 - (instancetype)init {
     self = [super init];
@@ -77,7 +77,7 @@ static void EnsureBulletinBoardLoaded(void) {
         EnsureBulletinBoardLoaded();
         _recordsLock = [[NSLock alloc] init];
         _records = [[NSMutableArray alloc] init];
-        _deliveryQueue = dispatch_queue_create("com.local.imagentbridge.bbdelivery", DISPATCH_QUEUE_SERIAL);
+        _deliveryQueue = dispatch_queue_create("com.local.imbridge.bbdelivery", DISPATCH_QUEUE_SERIAL);
         _notifyWatchToken = NOTIFY_TOKEN_INVALID;
         _activeStateToken = NOTIFY_TOKEN_INVALID;
 
@@ -88,10 +88,10 @@ static void EnsureBulletinBoardLoaded(void) {
             notify_post(kNotifyBBPluginActive);
         }
 
-        __weak MessageBulletinDataProvider *weakSelf = self;
+        __weak IMBridgeBulletinDataProvider *weakSelf = self;
         notify_register_dispatch(kNotifySignal, &_notifyWatchToken, dispatch_get_main_queue(), ^(int token) {
             (void)token;
-            MessageBulletinDataProvider *strongSelf = weakSelf;
+            IMBridgeBulletinDataProvider *strongSelf = weakSelf;
             if (strongSelf) {
                 [strongSelf handleIncomingNotifySignal];
             }
@@ -141,7 +141,7 @@ static void EnsureBulletinBoardLoaded(void) {
 }
 
 - (NSString *)sectionDisplayName {
-    return @"ImagentBridge";
+    return @"IMBridge";
 }
 
 - (BBSectionIcon *)sectionIcon {
@@ -150,12 +150,12 @@ static void EnsureBulletinBoardLoaded(void) {
     Class variantClass = objc_getClass("BBSectionIconVariant");
     if (!iconClass || !variantClass) return nil;
 
-    NSString *appPath = @"/Applications/ImagentBridge.app";
+    NSString *appPath = @"/Applications/IMBridge.app";
     dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY);
     Class proxyCls = objc_getClass("LSApplicationProxy");
     SEL proxySel = NSSelectorFromString(@"applicationProxyForIdentifier:");
     if (proxyCls && [proxyCls respondsToSelector:proxySel]) {
-        id proxy = ((id (*)(id, SEL, id))[proxyCls methodForSelector:proxySel])(proxyCls, proxySel, @"com.local.imagentbridge");
+        id proxy = ((id (*)(id, SEL, id))[proxyCls methodForSelector:proxySel])(proxyCls, proxySel, @"com.local.imbridge");
         SEL urlSel = NSSelectorFromString(@"bundleURL");
         if (proxy && [proxy respondsToSelector:urlSel]) {
             NSURL *u = ((id (*)(id, SEL))[proxy methodForSelector:urlSel])(proxy, urlSel);
@@ -173,7 +173,7 @@ static void EnsureBulletinBoardLoaded(void) {
             iconData = [NSData dataWithContentsOfFile:p];
             if (iconData && iconData.length > 0) break;
         }
-        NSString *fallback = [@"/Applications/ImagentBridge.app" stringByAppendingPathComponent:name];
+        NSString *fallback = [@"/Applications/IMBridge.app" stringByAppendingPathComponent:name];
         if (![fallback isEqualToString:p] && [[NSFileManager defaultManager] fileExistsAtPath:fallback]) {
             iconData = [NSData dataWithContentsOfFile:fallback];
             if (iconData && iconData.length > 0) break;
@@ -239,7 +239,7 @@ static void EnsureBulletinBoardLoaded(void) {
         ((void (*)(id, SEL, id))[info methodForSelector:setSectionIDSel])(info, setSectionIDSel, kMessageSectionID);
     }
     if ([info respondsToSelector:setDisplayNameSel]) {
-        ((void (*)(id, SEL, id))[info methodForSelector:setDisplayNameSel])(info, setDisplayNameSel, @"ImagentBridge");
+        ((void (*)(id, SEL, id))[info methodForSelector:setDisplayNameSel])(info, setDisplayNameSel, @"IMBridge");
     }
     if ([info respondsToSelector:setShowsNCSel]) {
         ((void (*)(id, SEL, BOOL))[info methodForSelector:setShowsNCSel])(info, setShowsNCSel, YES);
@@ -311,7 +311,7 @@ static void EnsureBulletinBoardLoaded(void) {
 
     NSString *bid = [rec[@"id"] isKindOfClass:[NSString class]] ? rec[@"id"] : @"";
     if (bid.length == 0) {
-        bid = [NSString stringWithFormat:@"com.local.imagentbridge.%llu.%u",
+        bid = [NSString stringWithFormat:@"com.local.imbridge.%llu.%u",
                (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0),
                (unsigned)arc4random()];
     }
@@ -492,13 +492,13 @@ static void EnsureBulletinBoardLoaded(void) {
 }
 
 - (void)dataProviderDidLoad {
-    BBPluginLog(@"dataProviderDidLoad (section=com.local.imagentbridge.bulletin)");
+    BBPluginLog(@"dataProviderDidLoad (section=com.local.imbridge.bulletin)");
 }
 
 - (void)publishSingleTitle:(NSString *)title message:(NSString *)message timestamp:(double)ts {
     if (!message || message.length == 0) return;
     NSString *safeTitle = (title && title.length > 0) ? title : @"bot@local";
-    NSString *uniqueId = [NSString stringWithFormat:@"com.local.imagentbridge.%llu.%u",
+    NSString *uniqueId = [NSString stringWithFormat:@"com.local.imbridge.%llu.%u",
                           (unsigned long long)(ts * 1000.0),
                           (unsigned)arc4random()];
     NSDictionary *rec = @{
@@ -578,9 +578,9 @@ static void EnsureBulletinBoardLoaded(void) {
 
     if (messages.count == 0) return;
 
-    __weak MessageBulletinDataProvider *weakSelf = self;
+    __weak IMBridgeBulletinDataProvider *weakSelf = self;
     dispatch_async(self.deliveryQueue, ^{
-        MessageBulletinDataProvider *strongSelf = weakSelf;
+        IMBridgeBulletinDataProvider *strongSelf = weakSelf;
         if (!strongSelf) return;
         for (NSUInteger i = 0; i < messages.count; i++) {
             NSString *msgText = messages[i];

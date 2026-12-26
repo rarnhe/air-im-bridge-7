@@ -1,5 +1,5 @@
-#ifndef IMAGENT_BRIDGE_MESSAGE_CORE_H
-#define IMAGENT_BRIDGE_MESSAGE_CORE_H
+#ifndef IMBRIDGE_MESSAGE_CORE_H
+#define IMBRIDGE_MESSAGE_CORE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -9,9 +9,9 @@
 extern "C" {
 #endif
 
-#define IMB_APP_BUNDLE_ID "com.local.imagentbridge"
+#define IMB_APP_BUNDLE_ID "com.local.imbridge"
 #define IMB_BOT_HANDLE "bot@local"
-#define IMB_DEFAULT_BRIDGE_DIR "/var/mobile/MessageBridge"
+#define IMB_DEFAULT_BRIDGE_DIR "/var/mobile/Library/IMBridge"
 #define IMB_DEFAULT_DAEMON_PORT 8788
 #define IMB_DEFAULT_INJECT_PORT 8789
 
@@ -106,4 +106,4 @@ void imb_generate_uuid_v4(char *out_buf, size_t out_cap);
 }
 #endif
 
-#endif /* IMAGENT_BRIDGE_MESSAGE_CORE_H */
+#endif /* IMBRIDGE_MESSAGE_CORE_H */

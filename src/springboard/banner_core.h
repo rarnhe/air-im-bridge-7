@@ -1,5 +1,5 @@
-#ifndef IMAGENT_BRIDGE_BANNER_CORE_H
-#define IMAGENT_BRIDGE_BANNER_CORE_H
+#ifndef IMBRIDGE_BANNER_CORE_H
+#define IMBRIDGE_BANNER_CORE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -115,4 +115,4 @@ void imb_banner_queue_on_dismissed(imb_banner_queue_t *q,
 }
 #endif
 
-#endif /* IMAGENT_BRIDGE_BANNER_CORE_H */
+#endif /* IMBRIDGE_BANNER_CORE_H */

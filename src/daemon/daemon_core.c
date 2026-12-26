@@ -1206,7 +1206,7 @@ void mb_daemon_deactivate(mb_daemon_ctx_t *ctx) {
     if (state_cb) {
         state_cb(0, state_ud);
     }
-    emit_log(ctx, "Bridge deactivated (.state=0)");
+    emit_log(ctx, "Bridge deactivated (state=0)");
 }
 
 int mb_daemon_handle_toggle_sync(mb_daemon_ctx_t *ctx, int target_state) {
@@ -1269,6 +1269,8 @@ static int normalize_local_recipient(const char *recipient, char *out_sender, si
     } else if (len > 6 && ascii_strncasecmp(p, "local:", 6) == 0) {
         is_local = 1;
     } else if (len == 3 && ascii_strncasecmp(p, "bot", 3) == 0) {
+        is_local = 1;
+    } else if (len == 8 && ascii_strncasecmp(p, "imbridge", 8) == 0) {
         is_local = 1;
     } else if (len == 14 && ascii_strncasecmp(p, "imagent-bridge", 14) == 0) {
         is_local = 1;

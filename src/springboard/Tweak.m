@@ -27,20 +27,20 @@
 
 extern char **environ;
 
-static NSString *const kBridgeBundleID = @"com.local.imagentbridge";
-static NSString *const kBridgeBulletinSectionID = @"com.local.imagentbridge.bulletin";
-static NSString *const kAppBundlePath = @"/Applications/ImagentBridge.app";
-static NSString *const kDefaultBridgeDir = @"/var/mobile/MessageBridge";
-static NSString *const kDaemonBinPath = @"/usr/local/bin/message_bulletin_daemon";
-static NSString *const kFallbackDaemonBinPath = @"/Applications/ImagentBridge.app/daemon/message_bulletin_daemon";
+static NSString *const kBridgeBundleID = @"com.local.imbridge";
+static NSString *const kBridgeBulletinSectionID = @"com.local.imbridge.bulletin";
+static NSString *const kAppBundlePath = @"/Applications/IMBridge.app";
+static NSString *const kDefaultBridgeDir = @"/var/mobile/Library/IMBridge";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/imbridged";
+static NSString *const kFallbackDaemonBinPath = @"/Applications/IMBridge.app/daemon/imbridged";
 
-static const char *kNotifyToggle = "com.local.imagentbridge.toggle";
-static const char *kNotifyStart = "com.local.imagentbridge.start";
-static const char *kNotifyStop = "com.local.imagentbridge.stop";
-static const char *kNotifyStateSync = "com.local.imagentbridge.state";
-static const char *kNotifyTweakActive = "com.local.imagentbridge.tweak";
-static const char *kNotifyBulletinSignal = "com.local.imagentbridge.notify";
-static const char *kNotifyBBPluginActive = "com.local.imagentbridge.bbplugin";
+static const char *kNotifyToggle = "com.local.imbridge.toggle";
+static const char *kNotifyStart = "com.local.imbridge.start";
+static const char *kNotifyStop = "com.local.imbridge.stop";
+static const char *kNotifyStateSync = "com.local.imbridge.state";
+static const char *kNotifyTweakActive = "com.local.imbridge.tweak";
+static const char *kNotifyBulletinSignal = "com.local.imbridge.notify";
+static const char *kNotifyBBPluginActive = "com.local.imbridge.bbplugin";
 
 static int gToggleToken = NOTIFY_TOKEN_INVALID;
 static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
@@ -117,7 +117,7 @@ static uint64_t CurrentTimeMs(void) {
 }
 
 static NSString *GetBridgeDirPath(void) {
-    const char *env = getenv("MESSAGE_BRIDGE_DIR");
+    const char *env = getenv("IMBRIDGE_DIR");
     if (env && env[0] != '\0') {
         NSString *p = [NSString stringWithUTF8String:env];
         if (p.length > 0) return p;
@@ -126,23 +126,23 @@ static NSString *GetBridgeDirPath(void) {
 }
 
 static NSString *GetStateFilePath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@".state"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"state"];
 }
 
 static NSString *GetNotifyPlistPath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@".notify.plist"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"notify.plist"];
 }
 
 static NSString *GetDaemonLogPath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@"daemon.log"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"imbridged.log"];
 }
 
 static NSString *GetDaemonPidPath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@"daemon.pid"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"imbridged.pid"];
 }
 
 static uint16_t GetDaemonPort(void) {
-    const char *env = getenv("MESSAGE_BRIDGE_PORT");
+    const char *env = getenv("IMBRIDGE_PORT");
     if (env && env[0] != '\0') {
         long v = strtol(env, NULL, 10);
         if (v > 0 && v <= 65535) return (uint16_t)v;
@@ -159,7 +159,7 @@ static void TweakAppendLog(NSString *msg) {
     localtime_r(&now, &tmBuf);
     char ts[32];
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-    fprintf(fp, "%s [Tweak] %s\n", ts, [msg UTF8String] ?: "");
+    fprintf(fp, "%s [imbridge:SpringBoard] %s\n", ts, [msg UTF8String] ?: "");
     fclose(fp);
 }
 
@@ -506,7 +506,7 @@ static void PresentSystemBannerDirect(NSString *title, NSString *message) {
             SEL setSoundSel = NSSelectorFromString(@"setSound:");
 
             NSDate *now = [NSDate date];
-            NSString *uniqueId = [NSString stringWithFormat:@"com.local.imagentbridge.%llu.%u",
+            NSString *uniqueId = [NSString stringWithFormat:@"com.local.imbridge.%llu.%u",
                                   (unsigned long long)([now timeIntervalSince1970] * 1000.0),
                                   (unsigned)arc4random()];
 
@@ -1704,26 +1704,26 @@ static void EnsureBulletinDataProviderRegistered(void) {
     gDidAttemptManualBBReg = YES;
 
     if (!gRegisteredDataProvider) {
-        NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/MessageBulletin.bundle";
+        NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle";
         NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
         if (!bundle) {
-            TweakAppendLog(@"MessageBulletin.bundle not found on disk");
+            TweakAppendLog(@"IMBridgeBulletin.bundle not found on disk");
             return;
         }
         NSError *loadErr = nil;
         if (![bundle isLoaded] && ![bundle loadAndReturnError:&loadErr]) {
-            TweakAppendLog([NSString stringWithFormat:@"Failed to load MessageBulletin.bundle: %@",
+            TweakAppendLog([NSString stringWithFormat:@"Failed to load IMBridgeBulletin.bundle: %@",
                             loadErr.localizedDescription ?: @"unknown"]);
             return;
         }
-        Class dpClass = objc_getClass("MessageBulletinDataProvider");
+        Class dpClass = objc_getClass("IMBridgeBulletinDataProvider");
         if (!dpClass) {
-            TweakAppendLog(@"MessageBulletinDataProvider class missing after bundle load");
+            TweakAppendLog(@"IMBridgeBulletinDataProvider class missing after bundle load");
             return;
         }
         gRegisteredDataProvider = [[dpClass alloc] init];
         if (!gRegisteredDataProvider) {
-            TweakAppendLog(@"Failed to instantiate MessageBulletinDataProvider");
+            TweakAppendLog(@"Failed to instantiate IMBridgeBulletinDataProvider");
             return;
         }
     }
@@ -1734,13 +1734,13 @@ static void EnsureBulletinDataProviderRegistered(void) {
         if ([gBBLocalStore respondsToSelector:addMigSel]) {
             ((void (*)(id, SEL, id, BOOL))[gBBLocalStore methodForSelector:addMigSel])(
                 gBBLocalStore, addMigSel, gRegisteredDataProvider, NO);
-            TweakAppendLog(@"Registered MessageBulletinDataProvider via BBLocalDataProviderStore");
+            TweakAppendLog(@"Registered IMBridgeBulletinDataProvider via BBLocalDataProviderStore");
             return;
         }
         if ([gBBLocalStore respondsToSelector:addSel]) {
             ((void (*)(id, SEL, id))[gBBLocalStore methodForSelector:addSel])(
                 gBBLocalStore, addSel, gRegisteredDataProvider);
-            TweakAppendLog(@"Registered MessageBulletinDataProvider via BBLocalDataProviderStore (addDataProvider:)");
+            TweakAppendLog(@"Registered IMBridgeBulletinDataProvider via BBLocalDataProviderStore (addDataProvider:)");
             return;
         }
     }
@@ -1753,7 +1753,7 @@ static void EnsureBulletinDataProviderRegistered(void) {
             void (^regBlock)(void) = ^{
                 ((void (*)(id, SEL, id, BOOL))[gBBServer methodForSelector:addSrvSel])(
                     gBBServer, addSrvSel, gRegisteredDataProvider, YES);
-                TweakAppendLog(@"Registered MessageBulletinDataProvider via BBServer");
+                TweakAppendLog(@"Registered IMBridgeBulletinDataProvider via BBServer");
             };
             if (bbQueue) dispatch_async(bbQueue, regBlock);
             else regBlock();
@@ -1800,7 +1800,7 @@ static void InstallHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *origOut) 
 }
 
 __attribute__((constructor))
-static void ImagentBridgeTweakInit(void) {
+static void IMBridgeSpringBoardInit(void) {
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
     if (!bundleId || ![bundleId isEqualToString:@"com.apple.springboard"]) {
         return;

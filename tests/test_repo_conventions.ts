@@ -213,8 +213,8 @@ function assertNoLegacyRefInclusion(): void {
   const forbiddenToken = 'src' + '_ref';
   const checkDirs = [
     path.join(SRC_DIR, 'bulletin'),
-    path.join(SRC_DIR, 'message'),
-    path.join(SRC_DIR, 'tweak'),
+    path.join(SRC_DIR, 'imessage'),
+    path.join(SRC_DIR, 'springboard'),
     path.join(SRC_DIR, 'daemon'),
     path.join(REPO_ROOT, 'tests'),
     path.join(REPO_ROOT, 'scripts'),
@@ -259,30 +259,30 @@ function assertZeroPythonTooling(): void {
 }
 
 function assertPlistsValid(): void {
-  const msgPlist = readPlist('src/message/ImagentMessage.plist');
-  const flt = asDict(msgPlist.Filter, 'ImagentMessage.plist Filter');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'ImagentMessage.plist must filter MobileSMS');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'ImagentMessage.plist must filter imagent');
-  assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'ImagentMessage.plist must filter com.apple.MobileSMS');
+  const msgPlist = readPlist('src/imessage/IMBridgeIM.plist');
+  const flt = asDict(msgPlist.Filter, 'IMBridgeIM.plist Filter');
+  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'IMBridgeIM.plist must filter MobileSMS');
+  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'IMBridgeIM.plist must filter imagent');
+  assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'IMBridgeIM.plist must filter com.apple.MobileSMS');
 
-  const tweakPlist = readPlist('src/tweak/ImagentTweak.plist');
-  const tweakFilter = asDict(tweakPlist.Filter, 'ImagentTweak.plist Filter');
+  const tweakPlist = readPlist('src/springboard/IMBridgeSpringBoard.plist');
+  const tweakFilter = asDict(tweakPlist.Filter, 'IMBridgeSpringBoard.plist Filter');
   assert.ok(Array.isArray(tweakFilter.Bundles) && tweakFilter.Bundles.includes('com.apple.springboard'));
 
   const bbPlist = readPlist('src/bulletin/Info.plist');
-  assert.equal(bbPlist.CFBundleIdentifier, 'com.local.imagentbridge.bulletin');
-  assert.equal(bbPlist.NSPrincipalClass, 'MessageBulletinDataProvider');
-  assert.equal(bbPlist.CFBundleExecutable, 'MessageBulletin');
+  assert.equal(bbPlist.CFBundleIdentifier, 'com.local.imbridge.bulletin');
+  assert.equal(bbPlist.NSPrincipalClass, 'IMBridgeBulletinDataProvider');
+  assert.equal(bbPlist.CFBundleExecutable, 'IMBridgeBulletin');
 
   const appPlist = readPlist('src/Resources/Info.plist');
-  assert.equal(appPlist.CFBundleIdentifier, 'com.local.imagentbridge');
-  assert.equal(appPlist.CFBundleExecutable, 'ImagentBridge');
+  assert.equal(appPlist.CFBundleIdentifier, 'com.local.imbridge');
+  assert.equal(appPlist.CFBundleExecutable, 'IMBridge');
   assert.equal(appPlist.MinimumOSVersion, '7.0');
   assert.equal(appPlist.UIApplicationExitsOnSuspend, true);
 
-  const daemonPlist = readPlist('src/com.local.messagebulletindaemon.plist');
-  assert.equal(daemonPlist.Label, 'com.local.messagebulletindaemon');
-  assert.deepEqual(daemonPlist.ProgramArguments, ['/usr/local/bin/message_bulletin_daemon']);
+  const daemonPlist = readPlist('src/com.local.imbridged.plist');
+  assert.equal(daemonPlist.Label, 'com.local.imbridged');
+  assert.deepEqual(daemonPlist.ProgramArguments, ['/usr/local/bin/imbridged']);
   assert.equal(daemonPlist.RunAtLoad, true);
   assert.equal(daemonPlist.KeepAlive, true);
 }
@@ -306,30 +306,38 @@ function assertAppIconsValid(): void {
 }
 
 function assertProtocolAlignment(): void {
-  const msgH = readText('src/message/message_core.h');
-  const msgM = readText('src/message/MessageHook.m');
-  const bbM = readText('src/bulletin/MessageBulletinDataProvider.m');
-  const tweakM = readText('src/tweak/Tweak.m');
+  for (const expectedDir of ['imessage', 'springboard', 'daemon', 'bulletin', 'Resources']) {
+    const full = path.join(SRC_DIR, expectedDir);
+    assert.ok(fs.existsSync(full) && fs.statSync(full).isDirectory(), `Missing expected src/${expectedDir}/ directory`);
+  }
+
+  const msgH = readText('src/imessage/message_core.h');
+  const msgM = readText('src/imessage/MessageHook.m');
+  const bbM = readText('src/bulletin/IMBridgeBulletinDataProvider.m');
+  const tweakM = readText('src/springboard/Tweak.m');
   const bbMk = readText('src/bulletin/Makefile');
 
-  assert.ok(msgH.includes('com.local.imagentbridge'));
-  assert.ok(tweakM.includes('com.local.imagentbridge'));
-  assert.ok(bbM.includes('com.local.imagentbridge.bulletin'));
-  assert.ok(tweakM.includes('com.local.imagentbridge.bulletin'));
+  assert.ok(msgH.includes('com.local.imbridge'));
+  assert.ok(tweakM.includes('com.local.imbridge'));
+  assert.ok(tweakM.includes('/usr/local/bin/imbridged'));
+  assert.ok(bbM.includes('com.local.imbridge.bulletin'));
+  assert.ok(tweakM.includes('com.local.imbridge.bulletin'));
+  assert.ok(bbM.includes('IMBridgeBulletinDataProvider'));
+  assert.ok(tweakM.includes('IMBridgeBulletinDataProvider'));
 
   for (const darwinName of [
-    'com.local.imagentbridge.toggle',
-    'com.local.imagentbridge.start',
-    'com.local.imagentbridge.stop'
+    'com.local.imbridge.toggle',
+    'com.local.imbridge.start',
+    'com.local.imbridge.stop'
   ]) {
     assert.ok(msgM.includes(darwinName), `Missing ${darwinName} in MessageHook.m`);
     assert.ok(tweakM.includes(darwinName), `Missing ${darwinName} in Tweak.m`);
   }
 
-  assert.ok(bbM.includes('com.local.imagentbridge.notify'));
-  assert.ok(tweakM.includes('com.local.imagentbridge.notify'));
-  assert.ok(bbM.includes('com.local.imagentbridge.bbplugin'));
-  assert.ok(tweakM.includes('com.local.imagentbridge.bbplugin'));
+  assert.ok(bbM.includes('com.local.imbridge.notify'));
+  assert.ok(tweakM.includes('com.local.imbridge.notify'));
+  assert.ok(bbM.includes('com.local.imbridge.bbplugin'));
+  assert.ok(tweakM.includes('com.local.imbridge.bbplugin'));
 
   assert.ok(msgH.includes('8788') && tweakM.includes('8788'));
   assert.ok(msgH.includes('8789'));
@@ -354,7 +362,10 @@ function assertProtocolAlignment(): void {
 
   assert.ok(bbMk.includes('/System/Library/BulletinBoardPlugins'));
   assert.ok(bbMk.includes('Info.plist'));
+  assert.ok(bbMk.includes('IMBridgeBulletin'));
 
+  assert.ok(tweakM.includes('SBBannerController'));
+  assert.ok(tweakM.includes('SBBannerContextView'));
   assert.ok(tweakM.includes('SBBannerContainerView'));
   assert.ok(tweakM.includes('SBBannerContainerViewController'));
   assert.ok(tweakM.includes('UIKeyboardWillShowNotification'));

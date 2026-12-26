@@ -4,10 +4,12 @@ import net from 'node:net';
 import path from 'node:path';
 import process from 'node:process';
 
-const IPA_FILENAME = 'ImagentBridge.ipa';
-const DEB_FILENAME = 'com.local.imagentbridge_1.0.0_iphoneos-arm.deb';
+const IPA_FILENAME = 'IMBridge.ipa';
+const DEB_FILENAME = 'com.local.imbridge_1.0.0_iphoneos-arm.deb';
 const LIBIMOBILEDEVICE_DIRNAME = 'libimobiledevice.1.2.1-r1122-win-x64';
-const DAEMON_LABEL = 'com.local.messagebulletindaemon';
+const LEGACY_IPA_BUNDLE_ID = 'com.local.imagentbridge';
+const DEB_PACKAGE_ID = 'com.local.imbridge';
+const DAEMON_LABEL = 'com.local.imbridged';
 const IPROXY_PORT = '49227';
 
 type InstallMode = 'both' | 'ipa' | 'deb';
@@ -111,6 +113,16 @@ function detectSingleDevice(ideviceIdBin: string): string {
 }
 
 function installIpa(ideviceInstallerBin: string, id: string, ipaPath: string): void {
+  console.log(`==> Removing legacy IPA (${LEGACY_IPA_BUNDLE_ID}) if installed on device ${id}...`);
+  const uninstallRes = spawnSync(ideviceInstallerBin, ['-u', id, '-U', LEGACY_IPA_BUNDLE_ID], {
+    encoding: 'utf8'
+  });
+  if (uninstallRes.error || uninstallRes.status !== 0) {
+    console.log(`[info] Legacy IPA ${LEGACY_IPA_BUNDLE_ID} not present or skipped uninstall (continuing).`);
+  } else {
+    console.log(`[info] Removed legacy IPA ${LEGACY_IPA_BUNDLE_ID}.`);
+  }
+
   console.log(`==> Installing IPA on device ${id}: ${ipaPath}`);
   const res = spawnSync(ideviceInstallerBin, ['-u', id, '-i', ipaPath], {
     encoding: 'utf8'
@@ -197,7 +209,10 @@ async function installDeb(iproxyBin: string, id: string, debPath: string): Promi
     await waitForPort('127.0.0.1', Number.parseInt(IPROXY_PORT, 10), iproxyExitPromise);
 
     const remote =
-      'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"; set -e; umask 077; pkg=$(mktemp /tmp/imagentbridge.XXXXXX); trap \'rm -f "$pkg"\' EXIT; cat > "$pkg"; dpkg -i "$pkg"; dpkg-query -W -f=\'${Status}\\n\' com.local.imagentbridge | grep -Fx "install ok installed"; launchctl list | grep -F com.local.messagebulletindaemon';
+      'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"; set -e; umask 077; pkg=$(mktemp /tmp/imbridge.XXXXXX); trap \'rm -f "$pkg"\' EXIT; cat > "$pkg"; dpkg -i "$pkg"; dpkg-query -W -f=\'${Status}\\n\' ' +
+      DEB_PACKAGE_ID +
+      ' | grep -Fx "install ok installed"; launchctl list | grep -F ' +
+      DAEMON_LABEL;
 
     console.log(`==> Streaming DEB over SSH (${sshBin}) and verifying ${DAEMON_LABEL}...`);
     const fd = fs.openSync(debPath, 'r');

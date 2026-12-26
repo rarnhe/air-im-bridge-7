@@ -158,7 +158,7 @@ for req_cmd in make zip dpkg-deb; do
 done
 
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist}"
-BUILD_ROOT="$(mktemp -d /tmp/imagent-build.XXXXXX)"
+BUILD_ROOT="$(mktemp -d /tmp/imbridge-build.XXXXXX)"
 trap 'rm -rf "${BUILD_ROOT}"' EXIT
 
 STAGE_SRC="${BUILD_ROOT}/src"
@@ -172,7 +172,7 @@ find "${STAGE_SRC}" -type f \( -name "Makefile" -o -name "*.mk" -o -name "*.m" -
 
 echo "==> Building iOS 7.0 arm64 targets via Theos (THEOS=${THEOS})..."
 make -C "${STAGE_SRC}" stage \
-    IMAGENT_IN_SANDBOX=1 \
+    IMBRIDGE_IN_SANDBOX=1 \
     THEOS="${THEOS}" \
     MESSAGES=yes
 
@@ -182,20 +182,20 @@ if [[ ! -d "${THEOS_STAGE}" ]]; then
     exit 1
 fi
 
-# 1. Package headless .ipa (Payload/ImagentBridge.app/)
+# 1. Package headless .ipa (Payload/IMBridge.app/)
 IPA_WORK="${BUILD_ROOT}/ipa_work"
 mkdir -p "${IPA_WORK}/Payload"
-if [[ ! -d "${THEOS_STAGE}/Applications/ImagentBridge.app" ]]; then
-    echo "ERROR: ImagentBridge.app missing from staging directory" >&2
+if [[ ! -d "${THEOS_STAGE}/Applications/IMBridge.app" ]]; then
+    echo "ERROR: IMBridge.app missing from staging directory" >&2
     exit 1
 fi
 
-cp -a "${THEOS_STAGE}/Applications/ImagentBridge.app" "${IPA_WORK}/Payload/ImagentBridge.app"
+cp -a "${THEOS_STAGE}/Applications/IMBridge.app" "${IPA_WORK}/Payload/IMBridge.app"
 # Ensure all Resources (Info.plist, Icon-*.png, Icon-On-*.png) are present in the app bundle
-cp -a "${STAGE_SRC}/Resources/." "${IPA_WORK}/Payload/ImagentBridge.app/"
-chmod 0755 "${IPA_WORK}/Payload/ImagentBridge.app/ImagentBridge"
+cp -a "${STAGE_SRC}/Resources/." "${IPA_WORK}/Payload/IMBridge.app/"
+chmod 0755 "${IPA_WORK}/Payload/IMBridge.app/IMBridge"
 
-IPA_PATH="${OUT_DIR}/ImagentBridge.ipa"
+IPA_PATH="${OUT_DIR}/IMBridge.ipa"
 rm -f "${IPA_PATH}"
 (
     cd "${IPA_WORK}"
@@ -212,14 +212,14 @@ rm -rf "${DEB_WORK}/Applications"
 
 # Normalize permissions inside deb staging root
 find "${DEB_WORK}" -type d -exec chmod 0755 {} +
-chmod 0755 "${DEB_WORK}/usr/local/bin/message_bulletin_daemon"
-chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/ImagentMessage.dylib"
-chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist"
-chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/ImagentTweak.dylib"
-chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/ImagentTweak.plist"
-chmod 0755 "${DEB_WORK}/System/Library/BulletinBoardPlugins/MessageBulletin.bundle/MessageBulletin"
-chmod 0644 "${DEB_WORK}/System/Library/BulletinBoardPlugins/MessageBulletin.bundle/Info.plist"
-chmod 0644 "${DEB_WORK}/Library/LaunchDaemons/com.local.messagebulletindaemon.plist"
+chmod 0755 "${DEB_WORK}/usr/local/bin/imbridged"
+chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib"
+chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.plist"
+chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib"
+chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.plist"
+chmod 0755 "${DEB_WORK}/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/IMBridgeBulletin"
+chmod 0644 "${DEB_WORK}/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/Info.plist"
+chmod 0644 "${DEB_WORK}/Library/LaunchDaemons/com.local.imbridged.plist"
 
 INSTALLED_SIZE="$(du --exclude=DEBIAN -ks "${DEB_WORK}" | cut -f1)"
 cp -f "${STAGE_SRC}/control" "${DEB_WORK}/DEBIAN/control"
@@ -230,33 +230,52 @@ cat > "${DEB_WORK}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-mkdir -p /var/mobile/MessageBridge
-if [ ! -f /var/mobile/MessageBridge/.state ]; then
-    printf "0" > /var/mobile/MessageBridge/.state
-fi
-chown -R mobile:mobile /var/mobile/MessageBridge 2>/dev/null || true
-chmod 0755 /var/mobile/MessageBridge 2>/dev/null || true
-chown root:wheel \
-    /Library/LaunchDaemons/com.local.messagebulletindaemon.plist \
-    /usr/local/bin/message_bulletin_daemon \
-    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist \
-    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.plist 2>/dev/null || true
-chown -R root:wheel /System/Library/BulletinBoardPlugins/MessageBulletin.bundle 2>/dev/null || true
-chmod 0644 \
-    /Library/LaunchDaemons/com.local.messagebulletindaemon.plist \
-    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist \
-    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.plist \
-    /System/Library/BulletinBoardPlugins/MessageBulletin.bundle/Info.plist 2>/dev/null || true
-chmod 0755 \
-    /usr/local/bin/message_bulletin_daemon \
-    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.dylib \
-    /System/Library/BulletinBoardPlugins/MessageBulletin.bundle \
-    /System/Library/BulletinBoardPlugins/MessageBulletin.bundle/MessageBulletin 2>/dev/null || true
+
+# Clean up legacy com.local.imagentbridge daemon, dylibs, and bundle before loading new components
 launchctl unload /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
-launchctl load -w /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
+killall -9 message_bulletin_daemon 2>/dev/null || true
+rm -f \
+    /Library/LaunchDaemons/com.local.messagebulletindaemon.plist \
+    /usr/local/bin/message_bulletin_daemon \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentTweak.plist \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist
+rm -rf /System/Library/BulletinBoardPlugins/MessageBulletin.bundle
+
+mkdir -p /var/mobile/Library/IMBridge
+if [ ! -f /var/mobile/Library/IMBridge/state ] && [ -f /var/mobile/MessageBridge/.state ]; then
+    cp -f /var/mobile/MessageBridge/.state /var/mobile/Library/IMBridge/state 2>/dev/null || true
+fi
+if [ ! -f /var/mobile/Library/IMBridge/state ]; then
+    printf "0" > /var/mobile/Library/IMBridge/state
+fi
+rm -rf /var/mobile/MessageBridge
+
+chown -R mobile:mobile /var/mobile/Library/IMBridge 2>/dev/null || true
+chmod 0755 /var/mobile/Library/IMBridge 2>/dev/null || true
+chmod 0644 /var/mobile/Library/IMBridge/state 2>/dev/null || true
+chown root:wheel \
+    /Library/LaunchDaemons/com.local.imbridged.plist \
+    /usr/local/bin/imbridged \
+    /Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.plist \
+    /Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.plist 2>/dev/null || true
+chown -R root:wheel /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle 2>/dev/null || true
+chmod 0644 \
+    /Library/LaunchDaemons/com.local.imbridged.plist \
+    /Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.plist \
+    /Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.plist \
+    /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/Info.plist 2>/dev/null || true
+chmod 0755 \
+    /usr/local/bin/imbridged \
+    /Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib \
+    /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle \
+    /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/IMBridgeBulletin 2>/dev/null || true
+launchctl unload /Library/LaunchDaemons/com.local.imbridged.plist 2>/dev/null || true
+launchctl load -w /Library/LaunchDaemons/com.local.imbridged.plist 2>/dev/null || true
 killall -9 imagent 2>/dev/null || true
 killall -9 MobileSMS 2>/dev/null || true
 if [ -z "${CYDIA:-}" ]; then
@@ -270,7 +289,7 @@ cat > "${DEB_WORK}/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-launchctl unload /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
+launchctl unload /Library/LaunchDaemons/com.local.imbridged.plist 2>/dev/null || true
 exit 0
 EOF
 chmod 0755 "${DEB_WORK}/DEBIAN/prerm"

@@ -24,9 +24,9 @@ static const char kEmbeddedInfoPlist[] =
     "<plist version=\"1.0\">\n"
     "<dict>\n"
     "  <key>CFBundleIdentifier</key>\n"
-    "  <string>com.local.messagebulletindaemon</string>\n"
+    "  <string>com.local.imbridged</string>\n"
     "  <key>CFBundleName</key>\n"
-    "  <string>message_bulletin_daemon</string>\n"
+    "  <string>imbridged</string>\n"
     "  <key>CFBundleVersion</key>\n"
     "  <string>1.0.0</string>\n"
     "</dict>\n"
@@ -65,7 +65,7 @@ static void AppendLogC(const char *msg) {
              (int)(tv.tv_usec / 1000));
 
     char line[1200];
-    int lineLen = snprintf(line, sizeof(line), "[%s] %s\n", tsBuf, msg);
+    int lineLen = snprintf(line, sizeof(line), "[%s] [imbridged] %s\n", tsBuf, msg);
     if (lineLen <= 0) return;
     if ((size_t)lineLen >= sizeof(line)) {
         lineLen = (int)(sizeof(line) - 1);
@@ -273,8 +273,8 @@ static void BridgeLogCallback(const char *line, void *userdata) {
         _stopToken = NOTIFY_TOKEN_INVALID;
         _stateSyncToken = NOTIFY_TOKEN_INVALID;
         _activeConnections = [[NSMutableSet alloc] init];
-        _serverQueue = dispatch_queue_create("com.local.imagentbridge.server", DISPATCH_QUEUE_SERIAL);
-        _notifyQueue = dispatch_queue_create("com.local.imagentbridge.notify", DISPATCH_QUEUE_SERIAL);
+        _serverQueue = dispatch_queue_create("com.local.imbridge.server", DISPATCH_QUEUE_SERIAL);
+        _notifyQueue = dispatch_queue_create("com.local.imbridge.notify", DISPATCH_QUEUE_SERIAL);
     }
     return self;
 }
@@ -675,7 +675,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
 
     int lockFD = -1;
     if (mb_acquire_pid_lock(self->_core.pid_path, &lockFD) != 0) {
-        AppendLogNS([NSString stringWithFormat:@"Another message_bulletin_daemon instance holds %s (err=%s); exiting",
+        AppendLogNS([NSString stringWithFormat:@"Another imbridged instance holds %s (err=%s); exiting",
                      self->_core.pid_path, strerror(errno)]);
         mb_daemon_ctx_shutdown(&self->_core);
         return NO;
@@ -705,13 +705,13 @@ static void BridgeLogCallback(const char *line, void *userdata) {
 
     [self registerDarwinNotifications];
 
-    AppendLogNS([NSString stringWithFormat:@"message_bulletin_daemon initialized (pid=%d, uid=%d, dir=%s, state=%d)",
+    AppendLogNS([NSString stringWithFormat:@"imbridged initialized (pid=%d, uid=%d, dir=%s, state=%d)",
                  (int)getpid(), (int)getuid(), cfg->bridge_dir, mb_daemon_is_active(&self->_core)]);
     return YES;
 }
 
 - (void)shutdown {
-    AppendLogC("Shutting down message_bulletin_daemon");
+    AppendLogC("Shutting down imbridged");
 
     if (self.toggleToken != NOTIFY_TOKEN_INVALID) {
         notify_cancel(self.toggleToken);

@@ -6,7 +6,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
-#include "../src/message/message_core.h"
+#include "../src/imessage/message_core.h"
 
 static void test_account_activation_state_machine(void) {
     imb_account_raw_state_t raw;
@@ -150,9 +150,9 @@ static void test_downlink_json_parsing_and_fz_message_spec(void) {
 static void test_env_and_state_file(void) {
     char tmpdir[] = "/tmp/imb_msg_test_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
-    setenv("MESSAGE_BRIDGE_DIR", tmpdir, 1);
-    setenv("MESSAGE_BRIDGE_PORT", "18788", 1);
-    setenv("IMAGENT_INJECT_PORT", "18789", 1);
+    setenv("IMBRIDGE_DIR", tmpdir, 1);
+    setenv("IMBRIDGE_PORT", "18788", 1);
+    setenv("IMBRIDGE_INJECT_PORT", "18789", 1);
 
     assert(strcmp(imb_get_bridge_dir(), tmpdir) == 0);
     assert(imb_get_daemon_port() == 18788);
@@ -160,7 +160,7 @@ static void test_env_and_state_file(void) {
     assert(imb_read_bridge_state_from_dir(NULL) == 0);
 
     char state_path[512];
-    snprintf(state_path, sizeof(state_path), "%s/.state", tmpdir);
+    snprintf(state_path, sizeof(state_path), "%s/state", tmpdir);
     FILE *fp = fopen(state_path, "w");
     assert(fp != NULL);
     fprintf(fp, "1\n");
@@ -175,9 +175,9 @@ static void test_env_and_state_file(void) {
 
     unlink(state_path);
     rmdir(tmpdir);
-    unsetenv("MESSAGE_BRIDGE_DIR");
-    unsetenv("MESSAGE_BRIDGE_PORT");
-    unsetenv("IMAGENT_INJECT_PORT");
+    unsetenv("IMBRIDGE_DIR");
+    unsetenv("IMBRIDGE_PORT");
+    unsetenv("IMBRIDGE_INJECT_PORT");
 }
 
 static void test_reachability_and_outgoing_account_policy(void) {
@@ -198,6 +198,7 @@ static void test_reachability_and_outgoing_account_policy(void) {
     assert(imb_is_local_virtual_handle("iMessage;-;test@local") == true);
     assert(imb_is_local_virtual_handle("local:assistant") == true);
     assert(imb_is_local_virtual_handle("bot") == true);
+    assert(imb_is_local_virtual_handle("imbridge") == true);
     assert(imb_is_local_virtual_handle("imagent-bridge") == true);
     assert(imb_is_local_virtual_handle("@local") == false);
     assert(imb_is_local_virtual_handle("friend@icloud.com") == false);

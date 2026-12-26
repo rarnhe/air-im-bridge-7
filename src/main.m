@@ -17,17 +17,17 @@
 
 extern char **environ;
 
-static NSString *const kDefaultBaseDirPath = @"/var/mobile/MessageBridge";
-static NSString *const kDaemonBinPath = @"/usr/local/bin/message_bulletin_daemon";
+static NSString *const kDefaultBaseDirPath = @"/var/mobile/Library/IMBridge";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/imbridged";
 
-static const char *const kNotifyToggle = "com.local.imagentbridge.toggle";
-static const char *const kNotifyStart  = "com.local.imagentbridge.start";
-static const char *const kNotifyStop   = "com.local.imagentbridge.stop";
+static const char *const kNotifyToggle = "com.local.imbridge.toggle";
+static const char *const kNotifyStart  = "com.local.imbridge.start";
+static const char *const kNotifyStop   = "com.local.imbridge.stop";
 
 static const uint16_t kDefaultDaemonPort = 8788;
 
 static NSString *BridgeBaseDir(void) {
-    const char *envDir = getenv("MESSAGE_BRIDGE_DIR");
+    const char *envDir = getenv("IMBRIDGE_DIR");
     if (envDir && envDir[0] != '\0') {
         NSString *custom = [NSString stringWithUTF8String:envDir];
         if (custom.length > 0) {
@@ -38,15 +38,15 @@ static NSString *BridgeBaseDir(void) {
 }
 
 static NSString *StateFilePath(void) {
-    return [BridgeBaseDir() stringByAppendingPathComponent:@".state"];
+    return [BridgeBaseDir() stringByAppendingPathComponent:@"state"];
 }
 
 static NSString *DaemonPidFilePath(void) {
-    return [BridgeBaseDir() stringByAppendingPathComponent:@"daemon.pid"];
+    return [BridgeBaseDir() stringByAppendingPathComponent:@"imbridged.pid"];
 }
 
 static uint16_t DaemonControlPort(void) {
-    const char *envPort = getenv("MESSAGE_BRIDGE_PORT");
+    const char *envPort = getenv("IMBRIDGE_PORT");
     if (envPort && envPort[0] != '\0') {
         long parsed = strtol(envPort, NULL, 10);
         if (parsed > 0 && parsed <= 65535) {
@@ -148,7 +148,7 @@ static void EnsureDaemonRunning(uint16_t port) {
     }
 
     NSString *bundledBin = [[[NSBundle mainBundle] bundlePath]
-        stringByAppendingPathComponent:@"daemon/message_bulletin_daemon"];
+        stringByAppendingPathComponent:@"daemon/imbridged"];
     const char *candidates[2] = {
         [kDaemonBinPath UTF8String],
         [bundledBin UTF8String]
@@ -222,10 +222,10 @@ static void SuspendAndScheduleExit(UIApplication *application, double delaySec) 
     });
 }
 
-@interface ImagentBridgeAppDelegate : UIResponder <UIApplicationDelegate>
+@interface IMBridgeAppDelegate : UIResponder <UIApplicationDelegate>
 @end
 
-@implementation ImagentBridgeAppDelegate
+@implementation IMBridgeAppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)launchOptions;
@@ -290,6 +290,6 @@ static void SuspendAndScheduleExit(UIApplication *application, double delaySec) 
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass([ImagentBridgeAppDelegate class]));
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass([IMBridgeAppDelegate class]));
     }
 }

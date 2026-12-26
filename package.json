@@ -1,5 +1,5 @@
 {
-  "name": "imagent-bridge",
+  "name": "imbridge",
   "version": "1.0.0",
   "description": "Headless iOS 7 iPad Air iMessage activation bridge, bottom banner hijack, and sequential bulletin daemon",
   "private": true,
@@ -16,6 +16,6 @@
     "verify": "node tests/run-tests.ts && node scripts/build-ios7.ts && node scripts/verify-packages.ts",
     "install:ios7": "node scripts/install-ipa-deb.ts",
     "typecheck": "tsc --noEmit",
-    "clean": "node -e \"import('node:fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('/tmp/imagent_bridge_tests',{recursive:true,force:true});})\""
+    "clean": "node -e \"import('node:fs').then(fs=>{fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('/tmp/imbridge_tests',{recursive:true,force:true});fs.rmSync('/tmp/imagent_bridge_tests',{recursive:true,force:true});})\""
   }
 }

@@ -58,10 +58,10 @@ static void capture_deliver_cb(const mb_delivery_job_t *job,
 static void test_config_pid_lock_and_state(void) {
     char tmpdir[] = "/tmp/imb_daemon_test_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
-    setenv("MESSAGE_BRIDGE_DIR", tmpdir, 1);
-    setenv("MESSAGE_BRIDGE_PORT", "19788", 1);
-    setenv("IMAGENT_INJECT_PORT", "19789", 1);
-    setenv("MESSAGE_BRIDGE_NOTIFY_INTERVAL_MS", "60", 1);
+    setenv("IMBRIDGE_DIR", tmpdir, 1);
+    setenv("IMBRIDGE_PORT", "19788", 1);
+    setenv("IMBRIDGE_INJECT_PORT", "19789", 1);
+    setenv("IMBRIDGE_NOTIFY_INTERVAL_MS", "60", 1);
 
     mb_daemon_config_t cfg;
     mb_daemon_config_init(&cfg);
@@ -90,10 +90,10 @@ static void test_config_pid_lock_and_state(void) {
 
     unlink(state_path);
     rmdir(tmpdir);
-    unsetenv("MESSAGE_BRIDGE_DIR");
-    unsetenv("MESSAGE_BRIDGE_PORT");
-    unsetenv("IMAGENT_INJECT_PORT");
-    unsetenv("MESSAGE_BRIDGE_NOTIFY_INTERVAL_MS");
+    unsetenv("IMBRIDGE_DIR");
+    unsetenv("IMBRIDGE_PORT");
+    unsetenv("IMBRIDGE_INJECT_PORT");
+    unsetenv("IMBRIDGE_NOTIFY_INTERVAL_MS");
 }
 
 static void test_json_and_notify_plist(void) {

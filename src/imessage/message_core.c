@@ -7,7 +7,7 @@
 #include <time.h>
 
 const char *imb_get_bridge_dir(void) {
-    const char *env = getenv("MESSAGE_BRIDGE_DIR");
+    const char *env = getenv("IMBRIDGE_DIR");
     if (env && env[0] != '\0') {
         return env;
     }
@@ -28,17 +28,17 @@ static uint16_t imb_parse_port_env(const char *env_name, uint16_t default_port) 
 }
 
 uint16_t imb_get_daemon_port(void) {
-    return imb_parse_port_env("MESSAGE_BRIDGE_PORT", IMB_DEFAULT_DAEMON_PORT);
+    return imb_parse_port_env("IMBRIDGE_PORT", IMB_DEFAULT_DAEMON_PORT);
 }
 
 uint16_t imb_get_inject_port(void) {
-    return imb_parse_port_env("IMAGENT_INJECT_PORT", IMB_DEFAULT_INJECT_PORT);
+    return imb_parse_port_env("IMBRIDGE_INJECT_PORT", IMB_DEFAULT_INJECT_PORT);
 }
 
 int imb_read_bridge_state_from_dir(const char *dir_path) {
     const char *base = (dir_path && dir_path[0] != '\0') ? dir_path : imb_get_bridge_dir();
     char path[1024];
-    int n = snprintf(path, sizeof(path), "%s/.state", base);
+    int n = snprintf(path, sizeof(path), "%s/state", base);
     if (n <= 0 || (size_t)n >= sizeof(path)) {
         return 0;
     }
@@ -207,6 +207,7 @@ bool imb_is_local_virtual_handle(const char *handle) {
     }
     if (imb_ascii_iequal(candidate, IMB_BOT_HANDLE) ||
         imb_ascii_iequal(candidate, "bot") ||
+        imb_ascii_iequal(candidate, "imbridge") ||
         imb_ascii_iequal(candidate, "imagent-bridge")) {
         return true;
     }

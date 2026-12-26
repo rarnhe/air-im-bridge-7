@@ -9,25 +9,25 @@
 extern "C" {
 #endif
 
-#define MB_DEFAULT_BRIDGE_DIR         "/var/mobile/MessageBridge"
-#define MB_ENV_BRIDGE_DIR             "MESSAGE_BRIDGE_DIR"
+#define MB_DEFAULT_BRIDGE_DIR         "/var/mobile/Library/IMBridge"
+#define MB_ENV_BRIDGE_DIR             "IMBRIDGE_DIR"
 #define MB_DEFAULT_LISTEN_PORT        8788
-#define MB_ENV_LISTEN_PORT            "MESSAGE_BRIDGE_PORT"
+#define MB_ENV_LISTEN_PORT            "IMBRIDGE_PORT"
 #define MB_DEFAULT_INJECT_PORT        8789
-#define MB_ENV_INJECT_PORT            "IMAGENT_INJECT_PORT"
+#define MB_ENV_INJECT_PORT            "IMBRIDGE_INJECT_PORT"
 #define MB_DEFAULT_NOTIFY_INTERVAL_MS 1300
-#define MB_ENV_NOTIFY_INTERVAL_MS     "MESSAGE_BRIDGE_NOTIFY_INTERVAL_MS"
+#define MB_ENV_NOTIFY_INTERVAL_MS     "IMBRIDGE_NOTIFY_INTERVAL_MS"
 
-#define MB_NOTIFY_START               "com.local.imagentbridge.start"
-#define MB_NOTIFY_STOP                "com.local.imagentbridge.stop"
-#define MB_NOTIFY_TOGGLE              "com.local.imagentbridge.toggle"
-#define MB_NOTIFY_BANNER              "com.local.imagentbridge.notify"
-#define MB_NOTIFY_STATE_SYNC          "com.local.imagentbridge.state"
+#define MB_NOTIFY_START               "com.local.imbridge.start"
+#define MB_NOTIFY_STOP                "com.local.imbridge.stop"
+#define MB_NOTIFY_TOGGLE              "com.local.imbridge.toggle"
+#define MB_NOTIFY_BANNER              "com.local.imbridge.notify"
+#define MB_NOTIFY_STATE_SYNC          "com.local.imbridge.state"
 
-#define MB_PID_FILENAME               "daemon.pid"
-#define MB_STATE_FILENAME             ".state"
-#define MB_NOTIFY_PLIST_FILENAME      ".notify.plist"
-#define MB_LOG_FILENAME               "daemon.log"
+#define MB_PID_FILENAME               "imbridged.pid"
+#define MB_STATE_FILENAME             "state"
+#define MB_NOTIFY_PLIST_FILENAME      "notify.plist"
+#define MB_LOG_FILENAME               "imbridged.log"
 
 #define MB_BOT_ADDRESS                "bot@local"
 #define MB_SEQUENCE_COUNT             3

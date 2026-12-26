@@ -46,12 +46,12 @@ jobs:
       - name: Run C core unit tests with AddressSanitizer + UBSan
         run: |
           set -euo pipefail
-          ASAN_OUT="$(mktemp -d /tmp/imagent-asan.XXXXXX)"
+          ASAN_OUT="$(mktemp -d /tmp/imbridge-asan.XXXXXX)"
           trap 'rm -rf "${ASAN_OUT}"' EXIT
           CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
-          gcc ${CFLAGS} -Isrc/message src/message/message_core.c tests/test_message_core.c -o "${ASAN_OUT}/test_message_core"
+          gcc ${CFLAGS} -Isrc/imessage src/imessage/message_core.c tests/test_message_core.c -o "${ASAN_OUT}/test_message_core"
           "${ASAN_OUT}/test_message_core"
-          gcc ${CFLAGS} -Isrc/tweak src/tweak/banner_core.c tests/test_banner_core.c -lm -o "${ASAN_OUT}/test_banner_core"
+          gcc ${CFLAGS} -Isrc/springboard src/springboard/banner_core.c tests/test_banner_core.c -lm -o "${ASAN_OUT}/test_banner_core"
           "${ASAN_OUT}/test_banner_core"
           if [[ -f tests/test_daemon_core.c ]]; then
             gcc ${CFLAGS} -D_POSIX_C_SOURCE=200809L -Isrc/daemon src/daemon/daemon_core.c tests/test_daemon_core.c -lpthread -o "${ASAN_OUT}/test_daemon_core"
@@ -63,7 +63,7 @@ jobs:
 
       - name: TypeScript typecheck
         run: |
-          TS_TMP="$(mktemp -d /tmp/imagent-ts.XXXXXX)"
+          TS_TMP="$(mktemp -d /tmp/imbridge-ts.XXXXXX)"
           trap 'rm -rf "${TS_TMP}"' EXIT
           npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "${TS_TMP}" typescript @types/node
           "${TS_TMP}/node_modules/.bin/tsc" -p tsconfig.json --typeRoots "${TS_TMP}/node_modules/@types"
@@ -88,7 +88,7 @@ jobs:
 
       - name: TypeScript typecheck
         run: |
-          $tsTmp = Join-Path $env:RUNNER_TEMP "imagent-ts"
+          $tsTmp = Join-Path $env:RUNNER_TEMP "imbridge-ts"
           npm install --no-save --ignore-scripts --no-audit --no-fund --prefix $tsTmp typescript "@types/node"
           & "$tsTmp\node_modules\.bin\tsc.cmd" -p tsconfig.json --typeRoots "$tsTmp\node_modules\@types"
 
@@ -145,22 +145,22 @@ jobs:
           echo "=== dist/ Contents ==="
           ls -lh dist/
           echo "=== IPA Contents ==="
-          unzip -l dist/ImagentBridge.ipa
+          unzip -l dist/IMBridge.ipa
           echo "=== DEB Metadata & Contents ==="
-          dpkg-deb -I dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
-          dpkg-deb -c dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
+          dpkg-deb -I dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
+          dpkg-deb -c dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
 
           INSP_DIR="$(mktemp -d /tmp/inspect-pkgs.XXXXXX)"
           trap 'rm -rf "${INSP_DIR}"' EXIT
-          unzip -q dist/ImagentBridge.ipa -d "${INSP_DIR}/ipa"
-          dpkg-deb -x dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb "${INSP_DIR}/deb"
+          unzip -q dist/IMBridge.ipa -d "${INSP_DIR}/ipa"
+          dpkg-deb -x dist/com.local.imbridge_1.0.0_iphoneos-arm.deb "${INSP_DIR}/deb"
           OTOOL="${THEOS}/toolchain/linux/iphone/bin/otool"
           for bin in \
-            "${INSP_DIR}/ipa/Payload/ImagentBridge.app/ImagentBridge" \
-            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/ImagentMessage.dylib" \
-            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/ImagentTweak.dylib" \
-            "${INSP_DIR}/deb/System/Library/BulletinBoardPlugins/MessageBulletin.bundle/MessageBulletin" \
-            "${INSP_DIR}/deb/usr/local/bin/message_bulletin_daemon" ; do
+            "${INSP_DIR}/ipa/Payload/IMBridge.app/IMBridge" \
+            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib" \
+            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib" \
+            "${INSP_DIR}/deb/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/IMBridgeBulletin" \
+            "${INSP_DIR}/deb/usr/local/bin/imbridged" ; do
             echo "--- otool -hv ${bin##*/} ---"
             "${OTOOL}" -hv "${bin}"
           done
@@ -168,9 +168,9 @@ jobs:
       - name: Upload iOS 7 arm64 IPA, DEB & USB installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: imagent-bridge-ios7-arm64-packages
+          name: imbridge-ios7-arm64-packages
           path: |
-            dist/ImagentBridge.ipa
-            dist/com.local.imagentbridge_1.0.0_iphoneos-arm.deb
+            dist/IMBridge.ipa
+            dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
             dist/install-ipa-deb.ts
           if-no-files-found: error
