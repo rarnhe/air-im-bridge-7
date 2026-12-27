@@ -264,6 +264,30 @@ static void test_top_offset_and_icon_alternation(void) {
     assert(seq == 4);
 }
 
+static void test_app_name_matching(void) {
+    imb_banner_config_t cfg;
+    imb_banner_config_init(&cfg);
+    assert(strcmp(cfg.app_name, "com.apple.MobileSMS") == 0);
+
+    assert(imb_banner_matches_app(&cfg, "com.apple.MobileSMS") == true);
+    assert(imb_banner_matches_app(&cfg, "com.apple.mobilesms") == true);
+    assert(imb_banner_matches_app(&cfg, "com.apple.mobilemail") == false);
+    assert(imb_banner_matches_app(&cfg, NULL) == false);
+    assert(imb_banner_matches_app(&cfg, "") == false);
+
+    /* Wildcards "" and "*" match every app */
+    cfg.app_name[0] = '\0';
+    assert(imb_banner_matches_app(&cfg, "com.apple.mobilemail") == true);
+    snprintf(cfg.app_name, sizeof(cfg.app_name), "*");
+    assert(imb_banner_matches_app(&cfg, "com.apple.mobilemail") == true);
+
+    /* Comma-separated list */
+    snprintf(cfg.app_name, sizeof(cfg.app_name), "com.apple.MobileSMS, com.local.imbridge.bulletin");
+    assert(imb_banner_matches_app(&cfg, "com.apple.MobileSMS") == true);
+    assert(imb_banner_matches_app(&cfg, "com.local.imbridge.bulletin") == true);
+    assert(imb_banner_matches_app(&cfg, "com.apple.mobilemail") == false);
+}
+
 int main(void) {
     test_ipad_portrait_and_landscape_layout();
     test_entrance_and_dismissal_transitions();
@@ -272,6 +296,7 @@ int main(void) {
     test_sequential_queue_hello_ni_chenggong();
     test_remap_top_frame_to_bottom();
     test_top_offset_and_icon_alternation();
+    test_app_name_matching();
     printf("[PASS] test_banner_core: all assertions passed.\n");
     return 0;
 }

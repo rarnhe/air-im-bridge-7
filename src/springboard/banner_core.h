@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 #define IMB_BANNER_DEFAULT_BOTTOM_MARGIN 24.0
+#define IMB_BANNER_DEFAULT_APP_NAME "com.apple.MobileSMS"
 #define IMB_BANNER_DEFAULT_TOP_OFFSET 900.0
 #define IMB_BANNER_DEFAULT_FONT_NAME ""
 #define IMB_BANNER_DEFAULT_FONT_SIZE 15.0
@@ -34,6 +35,7 @@ typedef struct {
     double bottom_margin;
     double keyboard_height;
     double dismiss_swipe_threshold;
+    char app_name[128];
     double top_offset;
     char font_name[64];
     double font_size;
@@ -65,6 +67,7 @@ typedef enum {
 /* Default config */
 void imb_banner_config_init(imb_banner_config_t *cfg);
 double imb_banner_effective_margin(const imb_banner_config_t *cfg);
+bool imb_banner_matches_app(const imb_banner_config_t *cfg, const char *section_id);
 
 /* Layout & animation coordinate calculations (uses container bounds, not UIScreen) */
 double imb_banner_compute_shown_y(imb_size_t container_bounds_size,

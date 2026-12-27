@@ -199,6 +199,9 @@ static void test_reachability_and_outgoing_account_policy(void) {
     assert(imb_is_local_virtual_handle("local:assistant") == true);
     assert(imb_is_local_virtual_handle("bot") == true);
     assert(imb_is_local_virtual_handle("imbridge") == true);
+    assert(imb_is_local_virtual_handle("IMBridge@Air") == true);
+    assert(imb_is_local_virtual_handle("imbridge@air") == true);
+    assert(imb_is_local_virtual_handle("iMessage;-;IMBridge@Air") == true);
     assert(imb_is_local_virtual_handle("imagent-bridge") == true);
     assert(imb_is_local_virtual_handle("@local") == false);
     assert(imb_is_local_virtual_handle("friend@icloud.com") == false);

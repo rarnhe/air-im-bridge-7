@@ -1,7 +1,20 @@
 #include "banner_core.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+
+static bool imb_banner_iequal_span(const char *a, size_t a_len, const char *b) {
+    if (!a || !b) return false;
+    size_t b_len = strlen(b);
+    if (a_len != b_len) return false;
+    for (size_t i = 0; i < a_len; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
 
 void imb_banner_config_init(imb_banner_config_t *cfg) {
     if (!cfg) {
@@ -10,10 +23,44 @@ void imb_banner_config_init(imb_banner_config_t *cfg) {
     cfg->bottom_margin = IMB_BANNER_DEFAULT_BOTTOM_MARGIN;
     cfg->keyboard_height = 0.0;
     cfg->dismiss_swipe_threshold = IMB_BANNER_DEFAULT_SWIPE_THRESHOLD;
+    snprintf(cfg->app_name, sizeof(cfg->app_name), "%s", IMB_BANNER_DEFAULT_APP_NAME);
     cfg->top_offset = IMB_BANNER_DEFAULT_TOP_OFFSET;
     snprintf(cfg->font_name, sizeof(cfg->font_name), "%s", IMB_BANNER_DEFAULT_FONT_NAME);
     cfg->font_size = IMB_BANNER_DEFAULT_FONT_SIZE;
     cfg->title_font_size = IMB_BANNER_DEFAULT_TITLE_FONT_SIZE;
+}
+
+bool imb_banner_matches_app(const imb_banner_config_t *cfg, const char *section_id) {
+    if (!cfg) {
+        return true;
+    }
+    const char *p = cfg->app_name;
+    while (*p && isspace((unsigned char)*p)) p++;
+    size_t total_len = strlen(p);
+    while (total_len > 0 && isspace((unsigned char)p[total_len - 1])) total_len--;
+    if (total_len == 0 || (total_len == 1 && p[0] == '*')) {
+        return true;
+    }
+    if (!section_id || section_id[0] == '\0') {
+        return false;
+    }
+    const char *cur = p;
+    const char *end = p + total_len;
+    while (cur < end) {
+        const char *comma = (const char *)memchr(cur, ',', (size_t)(end - cur));
+        const char *tok_end = comma ? comma : end;
+        while (cur < tok_end && isspace((unsigned char)*cur)) cur++;
+        while (tok_end > cur && isspace((unsigned char)tok_end[-1])) tok_end--;
+        size_t tok_len = (size_t)(tok_end - cur);
+        if (tok_len > 0) {
+            if ((tok_len == 1 && cur[0] == '*') || imb_banner_iequal_span(cur, tok_len, section_id)) {
+                return true;
+            }
+        }
+        if (!comma) break;
+        cur = comma + 1;
+    }
+    return false;
 }
 
 double imb_banner_effective_margin(const imb_banner_config_t *cfg) {

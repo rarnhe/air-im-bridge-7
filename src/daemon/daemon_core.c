@@ -743,6 +743,577 @@ static int ascii_strncasecmp(const char *a, const char *b, size_t n) {
     return 0;
 }
 
+static void format_banner_real(double v, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    if (!(v == v) || (v - v) != 0.0 || v < 0.0) {
+        snprintf(out, cap, "0.0");
+        return;
+    }
+    if (v <= 1000000.0 && (double)(long long)v == v) {
+        snprintf(out, cap, "%.1f", v);
+    } else {
+        snprintf(out, cap, "%.6g", v);
+    }
+}
+
+void mb_banner_plist_config_init(mb_banner_plist_config_t *cfg) {
+    if (!cfg) return;
+    memset(cfg, 0, sizeof(*cfg));
+    snprintf(cfg->app_name, sizeof(cfg->app_name), "%s", MB_BANNER_DEFAULT_APP_NAME);
+    cfg->top_offset = MB_BANNER_DEFAULT_TOP_OFFSET;
+    snprintf(cfg->font_name, sizeof(cfg->font_name), "%s", MB_BANNER_DEFAULT_FONT_NAME);
+    cfg->title_font_size = MB_BANNER_DEFAULT_TITLE_FONT_SIZE;
+    cfg->font_size = MB_BANNER_DEFAULT_FONT_SIZE;
+}
+
+static int decode_xml_entities(const char *src, size_t src_len, char *dst, size_t dst_cap) {
+    if (!dst || dst_cap == 0) return -1;
+    size_t pos = 0;
+    size_t i = 0;
+    while (i < src_len) {
+        if (src[i] == '&') {
+            const char *semi = memchr(src + i + 1, ';', src_len - (i + 1));
+            if (semi) {
+                size_t elen = (size_t)(semi - (src + i + 1));
+                char decoded_buf[8];
+                size_t dlen = 0;
+                if (elen == 3 && memcmp(src + i + 1, "amp", 3) == 0) {
+                    decoded_buf[0] = '&';
+                    dlen = 1;
+                } else if (elen == 2 && memcmp(src + i + 1, "lt", 2) == 0) {
+                    decoded_buf[0] = '<';
+                    dlen = 1;
+                } else if (elen == 2 && memcmp(src + i + 1, "gt", 2) == 0) {
+                    decoded_buf[0] = '>';
+                    dlen = 1;
+                } else if (elen == 4 && memcmp(src + i + 1, "quot", 4) == 0) {
+                    decoded_buf[0] = '"';
+                    dlen = 1;
+                } else if (elen == 4 && memcmp(src + i + 1, "apos", 4) == 0) {
+                    decoded_buf[0] = '\'';
+                    dlen = 1;
+                } else if (elen >= 2 && src[i + 1] == '#') {
+                    uint32_t cp = 0;
+                    int ok = 1;
+                    if (src[i + 2] == 'x' || src[i + 2] == 'X') {
+                        if (elen <= 2) ok = 0;
+                        for (size_t j = 3; j < elen && ok; j++) {
+                            int hv = hex_val(src[i + 1 + j]);
+                            if (hv < 0) ok = 0;
+                            else cp = (cp << 4) | (uint32_t)hv;
+                        }
+                    } else {
+                        for (size_t j = 2; j < elen && ok; j++) {
+                            char ch = src[i + 1 + j];
+                            if (ch < '0' || ch > '9') ok = 0;
+                            else cp = cp * 10U + (uint32_t)(ch - '0');
+                        }
+                    }
+                    if (ok && cp > 0 && encode_utf8(cp, decoded_buf, sizeof(decoded_buf), &dlen) == 0) {
+                        /* encoded */
+                    } else {
+                        dlen = 0;
+                    }
+                }
+                if (dlen > 0) {
+                    if (pos + dlen >= dst_cap) return -1;
+                    memcpy(dst + pos, decoded_buf, dlen);
+                    pos += dlen;
+                    i = (size_t)(semi - src) + 1;
+                    continue;
+                }
+            }
+        }
+        if (pos + 1 >= dst_cap) return -1;
+        dst[pos++] = src[i++];
+    }
+    dst[pos] = '\0';
+    return 0;
+}
+
+static int parse_nonneg_real_str(const char *s, double *out_val) {
+    if (!s || !out_val) return -1;
+    while (*s != '\0' && isspace((unsigned char)*s)) s++;
+    if (*s == '\0') return -1;
+    char *end = NULL;
+    double v = strtod(s, &end);
+    if (!end || end == s) return -1;
+    while (*end != '\0' && isspace((unsigned char)*end)) end++;
+    if (*end != '\0') return -1;
+    if (!(v == v) || (v - v) != 0.0 || v < 0.0) return -1;
+    *out_val = v;
+    return 0;
+}
+
+static void skip_xml_ws_and_comments(const char *s, size_t len, size_t *idx) {
+    while (*idx < len) {
+        skip_ws(s, len, idx);
+        if (*idx + 4 <= len && memcmp(s + *idx, "<!--", 4) == 0) {
+            size_t end_c = *idx + 4;
+            while (end_c + 3 <= len && memcmp(s + end_c, "-->", 3) != 0) {
+                end_c++;
+            }
+            if (end_c + 3 <= len) {
+                *idx = end_c + 3;
+                continue;
+            }
+            *idx = len;
+            return;
+        }
+        break;
+    }
+}
+
+static int read_next_plist_element(const char *s,
+                                   size_t len,
+                                   size_t *idx,
+                                   char *tag_name,
+                                   size_t tag_cap,
+                                   char *val_out,
+                                   size_t val_cap,
+                                   int *out_is_closing_dict) {
+    if (out_is_closing_dict) *out_is_closing_dict = 0;
+    skip_xml_ws_and_comments(s, len, idx);
+    if (*idx >= len || s[*idx] != '<') return -1;
+    (*idx)++;
+    const char *gt = memchr(s + *idx, '>', len - *idx);
+    if (!gt) return -1;
+
+    size_t inside_len = (size_t)(gt - (s + *idx));
+    const char *inside = s + *idx;
+    *idx = (size_t)(gt - s) + 1;
+
+    if (inside_len >= 5 && memcmp(inside, "/dict", 5) == 0) {
+        if (out_is_closing_dict) *out_is_closing_dict = 1;
+        return 0;
+    }
+    if (inside_len == 0 || inside[0] == '/') {
+        return -1;
+    }
+
+    int self_closing = (inside[inside_len - 1] == '/') ? 1 : 0;
+    size_t tlen = self_closing ? (inside_len - 1) : inside_len;
+    while (tlen > 0 && isspace((unsigned char)inside[tlen - 1])) tlen--;
+    for (size_t i = 0; i < tlen; i++) {
+        if (isspace((unsigned char)inside[i])) {
+            tlen = i;
+            break;
+        }
+    }
+    if (tlen == 0 || tlen >= tag_cap) return -1;
+    memcpy(tag_name, inside, tlen);
+    tag_name[tlen] = '\0';
+
+    if (self_closing) {
+        if (val_out && val_cap > 0) val_out[0] = '\0';
+        return 1;
+    }
+
+    char close_tag[64];
+    int clen = snprintf(close_tag, sizeof(close_tag), "</%s>", tag_name);
+    if (clen <= 0 || (size_t)clen >= sizeof(close_tag)) return -1;
+
+    size_t body_start = *idx;
+    size_t pos = body_start;
+    int found_close = 0;
+    while (pos + (size_t)clen <= len) {
+        if (memcmp(s + pos, close_tag, (size_t)clen) == 0) {
+            found_close = 1;
+            break;
+        }
+        pos++;
+    }
+    if (!found_close) return -1;
+
+    if (val_out && val_cap > 0) {
+        if (decode_xml_entities(s + body_start, pos - body_start, val_out, val_cap) != 0) {
+            return -1;
+        }
+    }
+    *idx = pos + (size_t)clen;
+    return 1;
+}
+
+int mb_read_banner_plist(const char *plist_path, mb_banner_plist_config_t *out_cfg) {
+    if (out_cfg) {
+        mb_banner_plist_config_init(out_cfg);
+    }
+    if (!plist_path || plist_path[0] == '\0' || !out_cfg) {
+        return -1;
+    }
+
+    int fd = open(plist_path, O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    char buf[16384];
+    size_t total = 0;
+    while (total + 1 < sizeof(buf)) {
+        ssize_t r = read(fd, buf + total, sizeof(buf) - 1 - total);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (r == 0) break;
+        total += (size_t)r;
+    }
+    close(fd);
+    buf[total] = '\0';
+
+    const char *dict_pos = strstr(buf, "<dict>");
+    if (!dict_pos) {
+        if (strstr(buf, "<dict/>") != NULL) {
+            return 0;
+        }
+        return -1;
+    }
+
+    size_t idx = (size_t)(dict_pos - buf) + 6;
+    while (idx < total) {
+        char tag[32];
+        char key_buf[128];
+        int is_close = 0;
+        int rc = read_next_plist_element(buf, total, &idx, tag, sizeof(tag),
+                                         key_buf, sizeof(key_buf), &is_close);
+        if (rc < 0) return -1;
+        if (is_close) return 0;
+        if (strcmp(tag, "key") != 0) return -1;
+
+        char val_tag[32];
+        char val_buf[512];
+        int vclose = 0;
+        int vrc = read_next_plist_element(buf, total, &idx, val_tag, sizeof(val_tag),
+                                          val_buf, sizeof(val_buf), &vclose);
+        if (vrc <= 0 || vclose) return -1;
+
+        if (strcmp(key_buf, "app_name") == 0) {
+            size_t vlen = strlen(val_buf);
+            if (strcmp(val_tag, "string") == 0 && vlen < sizeof(out_cfg->app_name)) {
+                memcpy(out_cfg->app_name, val_buf, vlen + 1);
+            }
+        } else if (strcmp(key_buf, "font_name") == 0) {
+            size_t vlen = strlen(val_buf);
+            if (strcmp(val_tag, "string") == 0 && vlen < sizeof(out_cfg->font_name)) {
+                memcpy(out_cfg->font_name, val_buf, vlen + 1);
+            }
+        } else if (strcmp(key_buf, "top_offset") == 0) {
+            double v = 0.0;
+            if ((strcmp(val_tag, "real") == 0 || strcmp(val_tag, "integer") == 0 ||
+                 strcmp(val_tag, "string") == 0) &&
+                parse_nonneg_real_str(val_buf, &v) == 0) {
+                out_cfg->top_offset = v;
+            }
+        } else if (strcmp(key_buf, "title_font_size") == 0) {
+            double v = 0.0;
+            if ((strcmp(val_tag, "real") == 0 || strcmp(val_tag, "integer") == 0 ||
+                 strcmp(val_tag, "string") == 0) &&
+                parse_nonneg_real_str(val_buf, &v) == 0) {
+                out_cfg->title_font_size = v;
+            }
+        } else if (strcmp(key_buf, "font_size") == 0) {
+            double v = 0.0;
+            if ((strcmp(val_tag, "real") == 0 || strcmp(val_tag, "integer") == 0 ||
+                 strcmp(val_tag, "string") == 0) &&
+                parse_nonneg_real_str(val_buf, &v) == 0) {
+                out_cfg->font_size = v;
+            }
+        }
+    }
+    return 0;
+}
+
+int mb_write_banner_plist(const char *plist_path, const mb_banner_plist_config_t *cfg) {
+    if (!plist_path || plist_path[0] == '\0' || !cfg) {
+        return -1;
+    }
+    if (cfg->top_offset < 0.0 || cfg->title_font_size < 0.0 || cfg->font_size < 0.0) {
+        return -1;
+    }
+
+    char esc_app[512];
+    char esc_font[256];
+    size_t p1 = 0, p2 = 0;
+    if (append_xml_escaped(esc_app, sizeof(esc_app), &p1, cfg->app_name) != 0) return -1;
+    if (append_xml_escaped(esc_font, sizeof(esc_font), &p2, cfg->font_name) != 0) return -1;
+
+    char top_buf[48], title_sz_buf[48], font_sz_buf[48];
+    format_banner_real(cfg->top_offset, top_buf, sizeof(top_buf));
+    format_banner_real(cfg->title_font_size, title_sz_buf, sizeof(title_sz_buf));
+    format_banner_real(cfg->font_size, font_sz_buf, sizeof(font_sz_buf));
+
+    char xml[2048];
+    int n = snprintf(
+        xml, sizeof(xml),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+        "<plist version=\"1.0\">\n"
+        "<dict>\n"
+        "\t<key>app_name</key>\n"
+        "\t<string>%s</string>\n"
+        "\t<key>top_offset</key>\n"
+        "\t<real>%s</real>\n"
+        "\t<key>font_name</key>\n"
+        "\t<string>%s</string>\n"
+        "\t<key>title_font_size</key>\n"
+        "\t<real>%s</real>\n"
+        "\t<key>font_size</key>\n"
+        "\t<real>%s</real>\n"
+        "</dict>\n"
+        "</plist>\n",
+        esc_app, top_buf, esc_font, title_sz_buf, font_sz_buf);
+
+    if (n < 0 || (size_t)n >= sizeof(xml)) {
+        return -1;
+    }
+    return write_file_atomic(plist_path, xml, (size_t)n);
+}
+
+int mb_format_banner_config_json(const mb_banner_plist_config_t *cfg,
+                                 char *out,
+                                 size_t out_cap) {
+    if (!cfg || !out || out_cap == 0) {
+        return -1;
+    }
+    char esc_app[384];
+    char esc_font[192];
+    if (mb_json_escape(cfg->app_name, esc_app, sizeof(esc_app)) != 0) return -1;
+    if (mb_json_escape(cfg->font_name, esc_font, sizeof(esc_font)) != 0) return -1;
+
+    char top_buf[48], title_sz_buf[48], font_sz_buf[48];
+    format_banner_real(cfg->top_offset, top_buf, sizeof(top_buf));
+    format_banner_real(cfg->title_font_size, title_sz_buf, sizeof(title_sz_buf));
+    format_banner_real(cfg->font_size, font_sz_buf, sizeof(font_sz_buf));
+
+    int n = snprintf(
+        out, out_cap,
+        "{\n"
+        "  \"app_name\": \"%s\",\n"
+        "  \"top_offset\": %s,\n"
+        "  \"font_name\": \"%s\",\n"
+        "  \"title_font_size\": %s,\n"
+        "  \"font_size\": %s\n"
+        "}",
+        esc_app, top_buf, esc_font, title_sz_buf, font_sz_buf);
+    if (n < 0 || (size_t)n >= out_cap) {
+        return -1;
+    }
+    return n;
+}
+
+static void set_apply_err(char *err_buf, size_t err_cap, const char *fmt, ...) {
+    if (!err_buf || err_cap == 0 || !fmt) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(err_buf, err_cap, fmt, ap);
+    va_end(ap);
+}
+
+static int parse_json_number_token(const char *s, size_t len, size_t *idx, double *out_val) {
+    if (!s || !idx || !out_val) return -1;
+    size_t start = *idx;
+    while (*idx < len) {
+        char ch = s[*idx];
+        if (ch == ',' || ch == '}' || ch == ']' ||
+            ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+            break;
+        }
+        (*idx)++;
+    }
+    size_t nlen = *idx - start;
+    if (nlen == 0 || nlen >= 64) return -1;
+    char first = s[start];
+    if (!(first == '-' || isdigit((unsigned char)first))) return -1;
+
+    char buf[64];
+    memcpy(buf, s + start, nlen);
+    buf[nlen] = '\0';
+    char *end = NULL;
+    double v = strtod(buf, &end);
+    if (!end || *end != '\0') return -1;
+    if (!(v == v) || (v - v) != 0.0) return -1;
+    *out_val = v;
+    return 0;
+}
+
+int mb_apply_banner_config_json(mb_banner_plist_config_t *cfg,
+                                const char *json_or_fenced,
+                                size_t len,
+                                char *err_buf,
+                                size_t err_cap) {
+    if (!cfg || !json_or_fenced) {
+        set_apply_err(err_buf, err_cap, "null argument");
+        return -1;
+    }
+
+    const char *s = json_or_fenced;
+    while (len > 0 && isspace((unsigned char)*s)) {
+        s++;
+        len--;
+    }
+    while (len > 0 && isspace((unsigned char)s[len - 1])) {
+        len--;
+    }
+
+    if (len >= 3 && memcmp(s, "```", 3) == 0) {
+        s += 3;
+        len -= 3;
+        while (len > 0 && (isalnum((unsigned char)*s) || *s == '-' || *s == '_')) {
+            s++;
+            len--;
+        }
+        while (len > 0 && isspace((unsigned char)*s)) {
+            s++;
+            len--;
+        }
+        if (len < 3 || memcmp(s + len - 3, "```", 3) != 0) {
+            set_apply_err(err_buf, err_cap, "missing closing ``` code fence");
+            return -1;
+        }
+        len -= 3;
+        while (len > 0 && isspace((unsigned char)*s)) {
+            s++;
+            len--;
+        }
+        while (len > 0 && isspace((unsigned char)s[len - 1])) {
+            len--;
+        }
+    }
+
+    if (len < 2 || s[0] != '{') {
+        set_apply_err(err_buf, err_cap, "expected JSON object {...}");
+        return -1;
+    }
+
+    mb_banner_plist_config_t next = *cfg;
+    size_t idx = 1;
+    skip_ws(s, len, &idx);
+    if (idx < len && s[idx] == '}') {
+        set_apply_err(err_buf, err_cap, "empty JSON object");
+        return -1;
+    }
+
+    int fields_seen = 0;
+    char cur_key[128];
+    while (idx < len) {
+        skip_ws(s, len, &idx);
+        if (idx >= len || s[idx] != '"') {
+            set_apply_err(err_buf, err_cap, "expected JSON string key");
+            return -1;
+        }
+        if (parse_json_string(s, len, &idx, cur_key, sizeof(cur_key)) != 0) {
+            set_apply_err(err_buf, err_cap, "invalid JSON key string");
+            return -1;
+        }
+        skip_ws(s, len, &idx);
+        if (idx >= len || s[idx] != ':') {
+            set_apply_err(err_buf, err_cap, "expected ':' after key '%s'", cur_key);
+            return -1;
+        }
+        idx++;
+        skip_ws(s, len, &idx);
+        if (idx >= len) {
+            set_apply_err(err_buf, err_cap, "missing value for key '%s'", cur_key);
+            return -1;
+        }
+
+        if (strcmp(cur_key, "app_name") == 0) {
+            if (s[idx] != '"') {
+                set_apply_err(err_buf, err_cap, "app_name must be a string");
+                return -1;
+            }
+            char val[128];
+            if (parse_json_string(s, len, &idx, val, sizeof(val)) != 0) {
+                set_apply_err(err_buf, err_cap, "invalid or overly long app_name string");
+                return -1;
+            }
+            snprintf(next.app_name, sizeof(next.app_name), "%s", val);
+            fields_seen++;
+        } else if (strcmp(cur_key, "font_name") == 0) {
+            if (s[idx] != '"') {
+                set_apply_err(err_buf, err_cap, "font_name must be a string");
+                return -1;
+            }
+            char val[64];
+            if (parse_json_string(s, len, &idx, val, sizeof(val)) != 0) {
+                set_apply_err(err_buf, err_cap, "invalid or overly long font_name string");
+                return -1;
+            }
+            snprintf(next.font_name, sizeof(next.font_name), "%s", val);
+            fields_seen++;
+        } else if (strcmp(cur_key, "top_offset") == 0) {
+            double v = 0.0;
+            if (parse_json_number_token(s, len, &idx, &v) != 0) {
+                set_apply_err(err_buf, err_cap, "top_offset must be a number");
+                return -1;
+            }
+            if (v < 0.0) {
+                set_apply_err(err_buf, err_cap, "top_offset must be >= 0");
+                return -1;
+            }
+            next.top_offset = v;
+            fields_seen++;
+        } else if (strcmp(cur_key, "title_font_size") == 0) {
+            double v = 0.0;
+            if (parse_json_number_token(s, len, &idx, &v) != 0) {
+                set_apply_err(err_buf, err_cap, "title_font_size must be a number");
+                return -1;
+            }
+            if (v < 0.0) {
+                set_apply_err(err_buf, err_cap, "title_font_size must be >= 0");
+                return -1;
+            }
+            next.title_font_size = v;
+            fields_seen++;
+        } else if (strcmp(cur_key, "font_size") == 0) {
+            double v = 0.0;
+            if (parse_json_number_token(s, len, &idx, &v) != 0) {
+                set_apply_err(err_buf, err_cap, "font_size must be a number");
+                return -1;
+            }
+            if (v < 0.0) {
+                set_apply_err(err_buf, err_cap, "font_size must be >= 0");
+                return -1;
+            }
+            next.font_size = v;
+            fields_seen++;
+        } else {
+            set_apply_err(err_buf, err_cap, "unknown field '%s'", cur_key);
+            return -1;
+        }
+
+        skip_ws(s, len, &idx);
+        if (idx >= len) {
+            set_apply_err(err_buf, err_cap, "unexpected end of JSON");
+            return -1;
+        }
+        if (s[idx] == ',') {
+            idx++;
+            continue;
+        }
+        if (s[idx] == '}') {
+            idx++;
+            break;
+        }
+        set_apply_err(err_buf, err_cap, "expected ',' or '}' in JSON");
+        return -1;
+    }
+
+    skip_ws(s, len, &idx);
+    if (idx != len) {
+        set_apply_err(err_buf, err_cap, "trailing characters after JSON");
+        return -1;
+    }
+    if (fields_seen == 0) {
+        set_apply_err(err_buf, err_cap, "no configuration fields provided");
+        return -1;
+    }
+
+    *cfg = next;
+    return 0;
+}
+
 static mb_http_method_t parse_method(const char *m, size_t mlen) {
     if (mlen == 3 && ascii_strncasecmp(m, "GET", 3) == 0) return MB_HTTP_METHOD_GET;
     if (mlen == 4 && ascii_strncasecmp(m, "POST", 4) == 0) return MB_HTTP_METHOD_POST;
@@ -981,7 +1552,7 @@ static void *worker_main(void *arg) {
         ctx->q_head = (ctx->q_head + 1) % MB_QUEUE_CAP;
         ctx->q_count--;
 
-        if (job.type == MB_JOB_SEQUENCE && job.generation != ctx->seq_generation) {
+        if (job.generation != 0 && job.generation != ctx->seq_generation) {
             pthread_mutex_unlock(&ctx->mu);
             continue;
         }
@@ -995,7 +1566,7 @@ static void *worker_main(void *arg) {
             abs_ts.tv_nsec = (long)((total_usec % 1000000LL) * 1000LL);
 
             while (!ctx->stopping &&
-                   !(job.type == MB_JOB_SEQUENCE && job.generation != ctx->seq_generation)) {
+                   !(job.generation != 0 && job.generation != ctx->seq_generation)) {
                 int wrc = pthread_cond_timedwait(&ctx->cv, &ctx->mu, &abs_ts);
                 if (wrc == ETIMEDOUT) {
                     break;
@@ -1005,7 +1576,7 @@ static void *worker_main(void *arg) {
                 pthread_mutex_unlock(&ctx->mu);
                 break;
             }
-            if (job.type == MB_JOB_SEQUENCE && job.generation != ctx->seq_generation) {
+            if (job.generation != 0 && job.generation != ctx->seq_generation) {
                 pthread_mutex_unlock(&ctx->mu);
                 continue;
             }
@@ -1022,7 +1593,7 @@ static void *worker_main(void *arg) {
             default_posix_deliver(ctx, &job);
         }
 
-        if (job.type == MB_JOB_SEQUENCE && job.seq_index == MB_SEQUENCE_COUNT) {
+        if (job.type == MB_JOB_DOWNLINK && job.generation != 0) {
             pthread_mutex_lock(&ctx->mu);
             if (job.generation == ctx->seq_generation) {
                 ctx->seq_in_flight = 0;
@@ -1047,6 +1618,7 @@ int mb_daemon_ctx_init(mb_daemon_ctx_t *ctx, const mb_daemon_config_t *cfg) {
     if (mb_build_path(ctx->pid_path, sizeof(ctx->pid_path), ctx->config.bridge_dir, MB_PID_FILENAME) != 0 ||
         mb_build_path(ctx->state_path, sizeof(ctx->state_path), ctx->config.bridge_dir, MB_STATE_FILENAME) != 0 ||
         mb_build_path(ctx->notify_plist_path, sizeof(ctx->notify_plist_path), ctx->config.bridge_dir, MB_NOTIFY_PLIST_FILENAME) != 0 ||
+        mb_build_path(ctx->banner_plist_path, sizeof(ctx->banner_plist_path), ctx->config.bridge_dir, MB_BANNER_PLIST_FILENAME) != 0 ||
         mb_build_path(ctx->log_path, sizeof(ctx->log_path), ctx->config.bridge_dir, MB_LOG_FILENAME) != 0) {
         return -1;
     }
@@ -1054,7 +1626,12 @@ int mb_daemon_ctx_init(mb_daemon_ctx_t *ctx, const mb_daemon_config_t *cfg) {
     if (pthread_mutex_init(&ctx->mu, NULL) != 0) {
         return -1;
     }
+    if (pthread_mutex_init(&ctx->banner_mu, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->mu);
+        return -1;
+    }
     if (pthread_cond_init(&ctx->cv, NULL) != 0) {
+        pthread_mutex_destroy(&ctx->banner_mu);
         pthread_mutex_destroy(&ctx->mu);
         return -1;
     }
@@ -1115,6 +1692,7 @@ void mb_daemon_ctx_shutdown(mb_daemon_ctx_t *ctx) {
     }
 
     pthread_cond_destroy(&ctx->cv);
+    pthread_mutex_destroy(&ctx->banner_mu);
     pthread_mutex_destroy(&ctx->mu);
 }
 
@@ -1130,6 +1708,16 @@ int mb_daemon_trigger_activation(mb_daemon_ctx_t *ctx, int from_darwin_notify) {
     if (!ctx) return -1;
     (void)mb_ensure_dir(ctx->config.bridge_dir);
     (void)mb_write_state(ctx->state_path, 1);
+
+    mb_banner_plist_config_t banner_cfg;
+    pthread_mutex_lock(&ctx->banner_mu);
+    (void)mb_read_banner_plist(ctx->banner_plist_path, &banner_cfg);
+    pthread_mutex_unlock(&ctx->banner_mu);
+
+    char cfg_json[1024];
+    if (mb_format_banner_config_json(&banner_cfg, cfg_json, sizeof(cfg_json)) <= 0) {
+        snprintf(cfg_json, sizeof(cfg_json), "{}");
+    }
 
     mb_state_change_fn state_cb = NULL;
     void *state_ud = NULL;
@@ -1148,7 +1736,7 @@ int mb_daemon_trigger_activation(mb_daemon_ctx_t *ctx, int from_darwin_notify) {
                now_ms >= ctx->last_activation_ms &&
                (now_ms - ctx->last_activation_ms) < 250ULL) {
         coalesced = 1;
-    } else if (ctx->q_count + MB_SEQUENCE_COUNT > MB_QUEUE_CAP) {
+    } else if (ctx->q_count + MB_SEQUENCE_COUNT + 1 > MB_QUEUE_CAP) {
         queue_full = 1;
     } else {
         ctx->seq_generation++;
@@ -1166,6 +1754,17 @@ int mb_daemon_trigger_activation(mb_daemon_ctx_t *ctx, int from_darwin_notify) {
             job.delay_before_ms = (i == 0) ? 0 : ctx->config.notify_interval_ms;
             (void)queue_push_locked(ctx, &job);
         }
+
+        mb_delivery_job_t cfg_job;
+        memset(&cfg_job, 0, sizeof(cfg_job));
+        cfg_job.type = MB_JOB_DOWNLINK;
+        snprintf(cfg_job.sender, sizeof(cfg_job.sender), "%s", MB_INTERACTIVE_BOT_ADDRESS);
+        snprintf(cfg_job.text, sizeof(cfg_job.text), "%s", cfg_json);
+        cfg_job.seq_index = 0;
+        cfg_job.generation = ctx->seq_generation;
+        cfg_job.delay_before_ms = ctx->config.notify_interval_ms;
+        (void)queue_push_locked(ctx, &cfg_job);
+
         pthread_cond_broadcast(&ctx->cv);
     }
     pthread_mutex_unlock(&ctx->mu);
@@ -1181,8 +1780,8 @@ int mb_daemon_trigger_activation(mb_daemon_ctx_t *ctx, int from_darwin_notify) {
         emit_log(ctx, "Trigger activation dropped: queue full");
         return -1;
     }
-    emit_log(ctx, "Activation triggered: queued hello -> \xe4\xbd\xa0 -> \xe6\x88\x90\xe5\x8a\x9f (interval=%dms)",
-             ctx->config.notify_interval_ms);
+    emit_log(ctx, "Activation triggered: queued hello -> \xe4\xbd\xa0 -> \xe6\x88\x90\xe5\x8a\x9f -> %s config JSON (interval=%dms)",
+             MB_INTERACTIVE_BOT_ADDRESS, ctx->config.notify_interval_ms);
     return 1;
 }
 
@@ -1261,8 +1860,13 @@ static int normalize_local_recipient(const char *recipient, char *out_sender, si
     }
 
     int is_local = 0;
+    int is_interactive_bot = 0;
     size_t bot_len = strlen(MB_BOT_ADDRESS);
-    if (len == bot_len && ascii_strncasecmp(p, MB_BOT_ADDRESS, bot_len) == 0) {
+    size_t air_len = strlen(MB_INTERACTIVE_BOT_ADDRESS);
+    if (len == air_len && ascii_strncasecmp(p, MB_INTERACTIVE_BOT_ADDRESS, air_len) == 0) {
+        is_local = 1;
+        is_interactive_bot = 1;
+    } else if (len == bot_len && ascii_strncasecmp(p, MB_BOT_ADDRESS, bot_len) == 0) {
         is_local = 1;
     } else if (len > 6 && ascii_strncasecmp(p + len - 6, "@local", 6) == 0) {
         is_local = 1;
@@ -1281,7 +1885,9 @@ static int normalize_local_recipient(const char *recipient, char *out_sender, si
     }
 
     if (out_sender && out_cap > 0) {
-        if (len == bot_len && ascii_strncasecmp(p, MB_BOT_ADDRESS, bot_len) == 0) {
+        if (is_interactive_bot) {
+            snprintf(out_sender, out_cap, "%s", MB_INTERACTIVE_BOT_ADDRESS);
+        } else if (len == bot_len && ascii_strncasecmp(p, MB_BOT_ADDRESS, bot_len) == 0) {
             snprintf(out_sender, out_cap, "%s", MB_BOT_ADDRESS);
         } else {
             size_t copy_len = (len < out_cap - 1) ? len : (out_cap - 1);
@@ -1290,6 +1896,15 @@ static int normalize_local_recipient(const char *recipient, char *out_sender, si
         }
     }
     return 1;
+}
+
+static int text_looks_like_json_update(const char *text) {
+    if (!text) return 0;
+    const char *p = text;
+    while (*p != '\0' && isspace((unsigned char)*p)) p++;
+    if (*p == '{') return 1;
+    if (p[0] == '`' && p[1] == '`' && p[2] == '`') return 1;
+    return 0;
 }
 
 int mb_daemon_enqueue_uplink_reply(mb_daemon_ctx_t *ctx,
@@ -1308,8 +1923,48 @@ int mb_daemon_enqueue_uplink_reply(mb_daemon_ctx_t *ctx,
     }
 
     char reply_buf[1024];
-    /* "\xe6\x94\xb6\xe5\x88\xb0: " is "收到: " */
-    snprintf(reply_buf, sizeof(reply_buf), "\xe6\x94\xb6\xe5\x88\xb0: %s", text);
+    size_t air_len = strlen(MB_INTERACTIVE_BOT_ADDRESS);
+    if (strlen(normalized_sender) == air_len &&
+        ascii_strncasecmp(normalized_sender, MB_INTERACTIVE_BOT_ADDRESS, air_len) == 0) {
+        mb_banner_plist_config_t bcfg;
+        if (text_looks_like_json_update(text)) {
+            char err_buf[192] = {0};
+            char cur_json[768] = {0};
+            pthread_mutex_lock(&ctx->banner_mu);
+            (void)mb_read_banner_plist(ctx->banner_plist_path, &bcfg);
+            int apply_rc = mb_apply_banner_config_json(&bcfg, text, strlen(text), err_buf, sizeof(err_buf));
+            if (apply_rc == 0) {
+                (void)mb_ensure_dir(ctx->config.bridge_dir);
+                int write_rc = mb_write_banner_plist(ctx->banner_plist_path, &bcfg);
+                if (write_rc == 0) {
+                    /* "\xe6\x94\xb6\xe5\x88\xb0\xef\xbc\x81" is "收到！" */
+                    snprintf(reply_buf, sizeof(reply_buf), "\xe6\x94\xb6\xe5\x88\xb0\xef\xbc\x81");
+                    emit_log(ctx, "IMBridge@Air updated banner.plist (app=%s, top=%.1f, font='%s', title_sz=%.1f, font_sz=%.1f)",
+                             bcfg.app_name, bcfg.top_offset, bcfg.font_name, bcfg.title_font_size, bcfg.font_size);
+                } else {
+                    (void)mb_format_banner_config_json(&bcfg, cur_json, sizeof(cur_json));
+                    snprintf(reply_buf, sizeof(reply_buf), "保存 banner.plist 失败\n当前配置:\n%s", cur_json);
+                }
+            } else {
+                (void)mb_format_banner_config_json(&bcfg, cur_json, sizeof(cur_json));
+                snprintf(reply_buf, sizeof(reply_buf), "配置无效: %s\n当前配置:\n%s",
+                         err_buf[0] ? err_buf : "invalid_json", cur_json);
+                emit_log(ctx, "IMBridge@Air rejected invalid banner config JSON: %s",
+                         err_buf[0] ? err_buf : "invalid_json");
+            }
+            pthread_mutex_unlock(&ctx->banner_mu);
+        } else {
+            pthread_mutex_lock(&ctx->banner_mu);
+            (void)mb_read_banner_plist(ctx->banner_plist_path, &bcfg);
+            pthread_mutex_unlock(&ctx->banner_mu);
+            if (mb_format_banner_config_json(&bcfg, reply_buf, sizeof(reply_buf)) <= 0) {
+                snprintf(reply_buf, sizeof(reply_buf), "{}");
+            }
+        }
+    } else {
+        /* "\xe6\x94\xb6\xe5\x88\xb0: " is "收到: " */
+        snprintf(reply_buf, sizeof(reply_buf), "\xe6\x94\xb6\xe5\x88\xb0: %s", text);
+    }
 
     if (out_reply && out_reply_cap > 0) {
         snprintf(out_reply, out_reply_cap, "%s", reply_buf);
@@ -1321,6 +1976,7 @@ int mb_daemon_enqueue_uplink_reply(mb_daemon_ctx_t *ctx,
     snprintf(job.sender, sizeof(job.sender), "%s", normalized_sender);
     snprintf(job.text, sizeof(job.text), "%s", reply_buf);
     job.seq_index = 0;
+    job.generation = 0;
     job.delay_before_ms = 0;
 
     pthread_mutex_lock(&ctx->mu);

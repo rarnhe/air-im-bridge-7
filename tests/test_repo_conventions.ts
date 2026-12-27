@@ -364,6 +364,9 @@ function assertProtocolAlignment(): void {
   assert.ok(bbMk.includes('Info.plist'));
   assert.ok(bbMk.includes('IMBridgeBulletin'));
 
+  assert.ok(msgM.includes('richtext_core.h'));
+  assert.ok(msgM.includes('CKTextBalloonView'));
+  assert.ok(msgM.includes('CKBalloonTextView'));
   assert.ok(msgM.includes('signed char *error'), 'CKConversation canSendWithError: must use signed char *error, never id *');
   assert.ok(!msgM.includes(', id *err'), 'MessageHook.m must not use bare id * under ARC for NSError** out params');
   for (const srcFile of walkFiles(SRC_DIR, new Set())) {
@@ -377,6 +380,8 @@ function assertProtocolAlignment(): void {
   assert.ok(tweakM.includes('SBDefaultBannerView'));
   assert.ok(tweakM.includes('banner.plist'));
   assert.ok(tweakM.includes('imb_banner_next_icon_is_on'));
+  assert.ok(tweakM.includes('imb_banner_matches_app'));
+  assert.ok(tweakM.includes('seedBulletin'));
   assert.ok(tweakM.includes('SBBannerContainerView'));
   assert.ok(tweakM.includes('SBBannerContainerViewController'));
   assert.ok(tweakM.includes('UIKeyboardWillShowNotification'));

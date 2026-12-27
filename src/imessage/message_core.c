@@ -206,6 +206,7 @@ bool imb_is_local_virtual_handle(const char *handle) {
         return false;
     }
     if (imb_ascii_iequal(candidate, IMB_BOT_HANDLE) ||
+        imb_ascii_iequal(candidate, "IMBridge@Air") ||
         imb_ascii_iequal(candidate, "bot") ||
         imb_ascii_iequal(candidate, "imbridge") ||
         imb_ascii_iequal(candidate, "imagent-bridge")) {

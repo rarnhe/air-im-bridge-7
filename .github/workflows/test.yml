@@ -51,6 +51,10 @@ jobs:
           CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
           gcc ${CFLAGS} -Isrc/imessage src/imessage/message_core.c tests/test_message_core.c -o "${ASAN_OUT}/test_message_core"
           "${ASAN_OUT}/test_message_core"
+          if [[ -f tests/test_richtext_core.c ]]; then
+            gcc ${CFLAGS} -Isrc/imessage src/imessage/richtext_core.c tests/test_richtext_core.c -o "${ASAN_OUT}/test_richtext_core"
+            "${ASAN_OUT}/test_richtext_core"
+          fi
           gcc ${CFLAGS} -Isrc/springboard src/springboard/banner_core.c tests/test_banner_core.c -lm -o "${ASAN_OUT}/test_banner_core"
           "${ASAN_OUT}/test_banner_core"
           if [[ -f tests/test_daemon_core.c ]]; then

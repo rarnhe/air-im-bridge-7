@@ -250,11 +250,31 @@ fi
 if [ ! -f /var/mobile/Library/IMBridge/state ]; then
     printf "0" > /var/mobile/Library/IMBridge/state
 fi
+if [ ! -f /var/mobile/Library/IMBridge/banner.plist ]; then
+    cat > /var/mobile/Library/IMBridge/banner.plist <<'PLIST_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>app_name</key>
+	<string>com.apple.MobileSMS</string>
+	<key>top_offset</key>
+	<real>900.0</real>
+	<key>font_name</key>
+	<string></string>
+	<key>title_font_size</key>
+	<real>16.0</real>
+	<key>font_size</key>
+	<real>15.0</real>
+</dict>
+</plist>
+PLIST_EOF
+fi
 rm -rf /var/mobile/MessageBridge
 
 chown -R mobile:mobile /var/mobile/Library/IMBridge 2>/dev/null || true
 chmod 0755 /var/mobile/Library/IMBridge 2>/dev/null || true
-chmod 0644 /var/mobile/Library/IMBridge/state 2>/dev/null || true
+chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist 2>/dev/null || true
 chown root:wheel \
     /Library/LaunchDaemons/com.local.imbridged.plist \
     /usr/local/bin/imbridged \

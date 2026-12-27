@@ -492,6 +492,17 @@ function verifyDeb(): void {
     assert.ok(postinstText.includes('/var/mobile/MessageBridge/.state'), 'DEBIAN/postinst missing legacy .state migration');
     assert.ok(postinstText.includes('rm -rf /var/mobile/MessageBridge'), 'DEBIAN/postinst missing legacy MessageBridge dir cleanup');
     assert.ok(postinstText.includes('/var/mobile/Library/IMBridge/state'), 'DEBIAN/postinst missing /var/mobile/Library/IMBridge/state initialization');
+    assert.ok(postinstText.includes('/var/mobile/Library/IMBridge/banner.plist'), 'DEBIAN/postinst missing /var/mobile/Library/IMBridge/banner.plist initialization');
+    assert.ok(postinstText.includes('<key>app_name</key>'), 'DEBIAN/postinst missing banner.plist app_name key');
+    assert.ok(postinstText.includes('<string>com.apple.MobileSMS</string>'), 'DEBIAN/postinst missing banner.plist com.apple.MobileSMS default');
+    assert.ok(
+      postinstText.indexOf('<key>app_name</key>') < postinstText.indexOf('<key>top_offset</key>'),
+      'DEBIAN/postinst banner.plist must place app_name at the top before top_offset'
+    );
+    assert.ok(
+      postinstText.includes('chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist'),
+      'DEBIAN/postinst missing 0644 permission for banner.plist'
+    );
     assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
     assert.ok(postinstText.includes('chown -R root:wheel /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle'), 'DEBIAN/postinst missing bundle chown root:wheel');
     assert.ok(postinstText.includes('launchctl load -w /Library/LaunchDaemons/com.local.imbridged.plist'), 'DEBIAN/postinst missing LaunchDaemon load');

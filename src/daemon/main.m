@@ -672,6 +672,17 @@ static void BridgeLogCallback(const char *line, void *userdata) {
     }
     ConfigureLogger(self->_core.log_path);
     unlink(self->_core.notify_plist_path);
+    if (access(self->_core.banner_plist_path, F_OK) != 0) {
+        mb_banner_plist_config_t defaultBanner;
+        mb_banner_plist_config_init(&defaultBanner);
+        if (mb_write_banner_plist(self->_core.banner_plist_path, &defaultBanner) == 0) {
+            AppendLogNS([NSString stringWithFormat:@"Initialized default banner.plist at %s",
+                         self->_core.banner_plist_path]);
+        } else {
+            AppendLogNS([NSString stringWithFormat:@"Failed to initialize banner.plist at %s",
+                         self->_core.banner_plist_path]);
+        }
+    }
 
     int lockFD = -1;
     if (mb_acquire_pid_lock(self->_core.pid_path, &lockFD) != 0) {

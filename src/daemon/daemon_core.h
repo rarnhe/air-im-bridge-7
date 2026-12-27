@@ -27,10 +27,18 @@ extern "C" {
 #define MB_PID_FILENAME               "imbridged.pid"
 #define MB_STATE_FILENAME             "state"
 #define MB_NOTIFY_PLIST_FILENAME      "notify.plist"
+#define MB_BANNER_PLIST_FILENAME      "banner.plist"
 #define MB_LOG_FILENAME               "imbridged.log"
 
 #define MB_BOT_ADDRESS                "bot@local"
+#define MB_INTERACTIVE_BOT_ADDRESS    "IMBridge@Air"
 #define MB_SEQUENCE_COUNT             3
+
+#define MB_BANNER_DEFAULT_APP_NAME        "com.apple.MobileSMS"
+#define MB_BANNER_DEFAULT_TOP_OFFSET      900.0
+#define MB_BANNER_DEFAULT_FONT_NAME       ""
+#define MB_BANNER_DEFAULT_TITLE_FONT_SIZE 16.0
+#define MB_BANNER_DEFAULT_FONT_SIZE       15.0
 
 #define MB_HTTP_MAX_HEADER_BYTES      65536U
 #define MB_HTTP_MAX_BODY_BYTES        (1024U * 1024U)
@@ -42,6 +50,14 @@ typedef struct {
     int inject_port;
     int notify_interval_ms;
 } mb_daemon_config_t;
+
+typedef struct {
+    char app_name[128];
+    double top_offset;
+    char font_name[64];
+    double title_font_size;
+    double font_size;
+} mb_banner_plist_config_t;
 
 typedef enum {
     MB_HTTP_METHOD_UNKNOWN = 0,
@@ -102,9 +118,11 @@ struct mb_daemon_ctx {
     char pid_path[576];
     char state_path[576];
     char notify_plist_path[576];
+    char banner_plist_path[576];
     char log_path[576];
 
     pthread_mutex_t mu;
+    pthread_mutex_t banner_mu;
     pthread_cond_t cv;
     pthread_t worker_thread;
     int worker_started;
@@ -138,6 +156,19 @@ int mb_acquire_pid_lock(const char *pid_path, int *out_fd);
 void mb_release_pid_lock(int fd, const char *pid_path);
 int mb_read_state(const char *state_path);
 int mb_write_state(const char *state_path, int active);
+
+/* Banner plist & JSON configuration helpers */
+void mb_banner_plist_config_init(mb_banner_plist_config_t *cfg);
+int mb_read_banner_plist(const char *plist_path, mb_banner_plist_config_t *out_cfg);
+int mb_write_banner_plist(const char *plist_path, const mb_banner_plist_config_t *cfg);
+int mb_format_banner_config_json(const mb_banner_plist_config_t *cfg,
+                                 char *out,
+                                 size_t out_cap);
+int mb_apply_banner_config_json(mb_banner_plist_config_t *cfg,
+                                const char *json_or_fenced,
+                                size_t len,
+                                char *err_buf,
+                                size_t err_cap);
 
 /* Notification plist & TCP downlink helpers */
 int mb_write_notify_plist(const char *plist_path,
