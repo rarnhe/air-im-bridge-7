@@ -2,10 +2,10 @@
 
 面向已越狱 **iOS 7 iPad Air（`arm64`）** 的无界面 IPA 触发器（`IMBridge`）与 DEB 系统插件组合（`com.local.imbridge` / `imbridged`），提供以下核心能力：
 
-- **iMessage 本地激活与 `imbridge` 交互桥接**：在 `MobileSMS` 与 `imagent` 中按需激活本地 iMessage 账号状态、跳过 Apple ID 登录向导；统一监听 `imbridge`（大小写不限）会话，支持发送 `apps` 查询 `/Applications` 反向扫描映射、发送 `get` 查询当前配置，以及在线热修改横幅配置。
+- **iMessage 本地激活、防弹窗与 `imbridge@air` 交互桥接**：在 `MobileSMS` 与 `imagent` 中按需激活本地 iMessage 账号状态、跳过 Apple ID 登录向导，并在 `imagent` 与 `SpringBoard` 双层屏蔽安装/重启后弹出的 iMessage / Apple ID 密码与验证码提示框（绝不误伤低电量、Wi-Fi 等无关系统弹窗）；统一监听 `imbridge@air`（大小写不限）会话，支持发送 `apps` 查询 `/Applications` 反向扫描映射、发送 `get` 查询当前配置，以及在线热修改横幅配置。
 - **「信息」气泡原生 Markdown 与轻量 HTML 渲染**：在 `MobileSMS` 中支持常见 Markdown 与安全过滤后的轻量 HTML 富文本渲染，同时保留底层原始文本，长按复制仍可直接获取干净的原始 JSON 或 Markdown。
-- **双层 `banner.plist` 通知横幅定制（`top_offset_ratio` 自适应 + 去图标 + 隐藏标题居中）**：在 SpringBoard 中热加载 `/var/mobile/Library/IMBridge/banner.plist`（`"banner"` 全局默认 + `"apps"` 按应用局部覆盖），对命中 `"apps"` 规则的 App 按 `top_offset_ratio` 自动适配横竖屏与键盘避让、完全去掉通知图标、可选隐藏标题并垂直居中正文（`show_title: false`）及自定义字号/字体；未配置的其他 App 通知完全保持系统原生顶部样式、原图标与原标题。
-- **无界面触发与双态 iOS 7 桌面图标切换**：点击桌面图标即触发无界面开关与状态同步，在**剪影小人持锤凿敲击绿色信息气泡**（关闭态）与**气泡爆炸、小人被弹飞**（激活态）两套 iOS 7 圆角矩形图标之间即时切换。
+- **双层 `banner.plist` 通知横幅定制（`top_offset_ratio` 自适应 + 去图标 + 隐藏标题居中）**：在 SpringBoard 中热加载 `/var/mobile/Library/IMBridge/banner.plist`（`"banner"` 全局默认 + `"apps"` 按应用局部覆盖，同级附带示例 `/var/mobile/Library/IMBridge/banner.json`），对命中 `"apps"` 规则的 App 按 `top_offset_ratio` 自动适配横竖屏与键盘避让、完全去掉通知图标、可选隐藏标题并垂直居中正文（`show_title: false`）及自定义字号/字体；未配置的其他 App 通知完全保持系统原生顶部样式、原图标与原标题。
+- **无界面触发、防误删保护与双态 iOS 7 桌面图标切换**：桌面应用名为 **`IM Bridge`**，长按进入抖动模式时左上角不显示 `×`（禁止从桌面长按删除）；点击图标即触发无界面开关与状态同步，在**剪影小人持锤凿敲击绿色信息气泡**（关闭态）与**气泡爆炸、小人被弹飞**（激活态）两套 iOS 7 圆角矩形图标之间即时切换。
 
 ---
 
@@ -26,10 +26,10 @@
 ├── tests/
 │   ├── Makefile                                # C 核心单测与规范校验 Makefile
 │   ├── run-tests.ts                            # 跨平台测试入口（Windows 宿主机 + WSL2 / Unix）
-│   ├── test_message_core.c                     # iMessage 激活状态机与 imbridge 收发编解码单测
+│   ├── test_message_core.c                     # iMessage 激活状态机与 imbridge@air 收发编解码单测
 │   ├── test_richtext_core.c                    # Markdown 解析与轻量 HTML 安全过滤单测
-│   ├── test_banner_core.c                      # 双层 banner/apps 规则继承、top_offset_ratio 横竖屏、去图标居中、键盘避让、下滑关闭单测
-│   ├── test_daemon_core.c                      # 守护进程 HTTP 路由、/Applications 扫描解析、双层 banner.plist 读写、imbridge 交互单测
+│   ├── test_banner_core.c                      # 双层 banner/apps 规则继承、top_offset_ratio、去图标居中、iMessage 弹窗拦截与手势单测
+│   ├── test_daemon_core.c                      # 守护进程 HTTP 路由、/Applications 扫描解析、双层 banner.plist/banner.json、imbridge@air 交互单测
 │   └── test_repo_conventions.ts                # 扁平目录、plist、10 张图标与跨模块协议一致性校验
 ├── .github/workflows/test.yml                  # GitHub Actions 双轨 CI（Ubuntu + Windows）与产物自动打包
 └── src/
@@ -108,7 +108,7 @@
 | `npm test` | `make test` | **Track 1**：在 Windows 11 上先于宿主机原生运行 `tests/test_repo_conventions.ts`，随后自动探测 WSL2 编译运行全部 C 核心单测（`test_message_core`、`test_richtext_core`、`test_banner_core`、`test_daemon_core`）；在 Linux/macOS 上直接执行 `make -C tests test`（支持 `CC=clang`）。 |
 | `npm run test:conventions` | — | 仅在当前宿主机运行规范、扁平目录、`Info.plist` 与 10 张双态 PNG 图标校验（也可执行 `node tests/run-tests.ts --conventions-only`，无需 WSL）。 |
 | `npm run build:ios7`（或 `npm run build`） | `make build` | **Track 2**：通过 `node scripts/build-ios7.ts` 自举检测并调用沙盒外置构建（`TARGET=iphone:clang:11.4:7.0`，`ARCHS=arm64`），生成 `dist/IMBridge.ipa`、`dist/com.local.imbridge_1.0.0_iphoneos-arm.deb` 并拷贝 `dist/install-ipa-deb.ts`，不污染 `src/`。 |
-| `npm run verify:packages` | — | 运行 `node scripts/verify-packages.ts`，纯 Node 解析 `dist/IMBridge.ipa` 并校验 `dist/com.local.imbridge_1.0.0_iphoneos-arm.deb`（Windows 下自动通过 WSL `dpkg-deb`），验证 5 个 `arm64` Mach-O 二进制与 `minOS=7.0`、`Info.plist`、10 张双态图标尺寸、DEB `DEBIAN/{control,postinst,prerm}` 权限、双层 `banner.plist` 模板与旧版 `banner.plist.bak` 升级迁移、`dist/install-ipa-deb.ts` 以及 `src/` 扁平无污染状态。 |
+| `npm run verify:packages` | — | 运行 `node scripts/verify-packages.ts`，纯 Node 解析 `dist/IMBridge.ipa` 并校验 `dist/com.local.imbridge_1.0.0_iphoneos-arm.deb`（Windows 下自动通过 WSL `dpkg-deb`），验证 5 个 `arm64` Mach-O 二进制与 `minOS=7.0`、`Info.plist`（含 `CFBundleDisplayName=IM Bridge`）、10 张双态图标尺寸、DEB `DEBIAN/{control,postinst,prerm}` 权限、双层 `banner.plist` / `banner.json` 示例文件生成与旧版 `banner.plist.bak` 升级迁移、`dist/install-ipa-deb.ts` 以及 `src/` 扁平无污染状态。 |
 | `npm run verify` | `make verify` | 一键顺序执行 Track 1 测试 + Track 2 编译打包 + `verify-packages.ts` 全量校验。 |
 | `npm run install:ios7` | — | 运行 `node scripts/install-ipa-deb.ts`，通过 USB（`libimobiledevice 1.2.1` + `iproxy 49227 -> 22` + OpenSSH stdin 流式传包）一键安装 `dist/` 中的 IPA 与 DEB 并校验 `com.local.imbridged` 已加载。 |
 | `npm run clean` | `make clean` | 清理 `dist/` 与测试临时目录。 |
@@ -118,7 +118,7 @@
 执行 `npm run build:ios7` 或 `npm run verify` 后，在 `dist/` 目录下扁平生成 3 个文件：
 
 1. `dist/IMBridge.ipa`
-   - Bundle ID：`com.local.imbridge`（可执行名 `IMBridge`，桌面显示名：`信息激活`，`MinimumOSVersion=7.0`，`UIApplicationExitsOnSuspend=true`）
+   - Bundle ID：`com.local.imbridge`（可执行名 `IMBridge`，桌面显示名：`IM Bridge`，`MinimumOSVersion=7.0`，`UIApplicationExitsOnSuspend=true`）
    - 内含 `Payload/IMBridge.app/IMBridge`（`arm64` 可执行文件）、`Info.plist` 及 10 张双态图标 PNG。
 2. `dist/com.local.imbridge_1.0.0_iphoneos-arm.deb`
    - 包名：`com.local.imbridge`（版本 `1.0.0`，架构 `iphoneos-arm`，依赖 `mobilesubstrate`，含 `Conflicts: com.local.imagentbridge` / `Replaces: com.local.imagentbridge` 实现旧版平滑替换）
@@ -189,7 +189,7 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
 
 - `postinst` 脚本会自动：
   - 卸载并清理旧版残留（旧 LaunchDaemon、旧动态库、旧 Bulletin 插件），并将旧 `/var/mobile/MessageBridge/.state` 状态自动迁移至 `/var/mobile/Library/IMBridge/state`；
-  - 初始化 `/var/mobile/Library/IMBridge/state` 与标准双层 `/var/mobile/Library/IMBridge/banner.plist`（`"banner"` 全局默认 + `"apps"` 局部覆盖，默认含 `com.apple.MobileSMS` 与 `com.apple.mobileslideshow` 两条覆盖规则，属主 `mobile:mobile`，权限 `0644`；若检测到旧版 `banner.plist` 不含 `<key>banner</key>` 或不含 `<key>top_offset_ratio</key>`，会自动备份为 `banner.plist.bak` 并写入新版默认配置），同时修正 `root:wheel` 属主和权限；
+  - 初始化 `/var/mobile/Library/IMBridge/state`、标准双层 `/var/mobile/Library/IMBridge/banner.plist`（`"banner"` 全局默认 + `"apps"` 局部覆盖，默认含 `com.apple.MobileSMS` 与 `com.apple.mobileslideshow` 两条覆盖规则，属主 `mobile:mobile`，权限 `0644`；若检测到旧版 `banner.plist` 不含 `<key>banner</key>` 或不含 `<key>top_offset_ratio</key>`，会自动备份为 `banner.plist.bak` 并写入新版默认配置），以及同级示例文件 `/var/mobile/Library/IMBridge/banner.json`（属主 `mobile:mobile`，权限 `0644`），同时修正 `root:wheel` 属主和权限；
   - 通过 `launchctl load -w` 加载 `/Library/LaunchDaemons/com.local.imbridged.plist`（服务标签 `com.local.imbridged`，开机自启并保活），并自动重载 `imagent`、`MobileSMS` 与 `SpringBoard`。
 - 如需卸载，执行：
   ```bash
@@ -199,7 +199,7 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
 
 #### 2. 手动安装无界面 IPA 触发器
 
-> 提示：如曾安装旧版 IPA（Bundle ID `com.local.imagentbridge`），请先执行 `ideviceinstaller -U com.local.imagentbridge`，或在桌面长按删除旧的「信息激活」图标，否则桌面会出现两个图标。
+> 提示：如曾安装旧版 IPA（Bundle ID `com.local.imagentbridge`），请先执行 `ideviceinstaller -U com.local.imagentbridge`，或在桌面长按删除旧版「信息激活」图标，否则桌面会出现两个图标。新版 `IM Bridge` 已启用防误删保护，长按进入抖动模式时左上角不会显示 `×`。
 
 任选以下方式之一安装 `dist/IMBridge.ipa`：
 
@@ -211,17 +211,18 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
 
 ### 触发与日常使用
 
-1. **初始状态**：桌面显示名为「信息激活」的应用图标，样式为**剪影小人持锤凿敲击绿色信息气泡**（iOS 7 圆角矩形）。
-2. **点击触发激活**：
+1. **初始状态与防误删保护**：桌面显示名为 **`IM Bridge`** 的应用图标，样式为**剪影小人持锤凿敲击绿色信息气泡**（iOS 7 圆角矩形）；长按进入桌面抖动编辑模式时，图标左上角**不显示 `×`**（禁止从桌面长按删除）。
+2. **安装重启防弹窗屏蔽**：在 `imagent`（拦截 `IMDAccount` 注册错误与告警信息）与 `SpringBoard`（`SBAlertItemsController` 精准识别 iMessage / Apple ID 密码、验证码、登录与激活提示）双层自动屏蔽安装或重启后弹出的 iMessage 密码/代码提示框，绝不误伤低电量、Wi-Fi 等无关系统弹窗。
+3. **点击触发激活**：
    - 点击桌面图标进行无界面触发（应用立即退出，不弹出前景窗口）；
    - 桌面图标即时切换为**气泡爆炸、小人被弹飞**的激活态；
    - 静默将激活状态置为 `1`（写入 `/var/mobile/Library/IMBridge/state`、同步 Darwin 状态并记录日志），激活本地 iMessage 账号状态（打开系统「信息」App 时跳过登录向导并允许发送），不再额外推送任何刷屏测试消息。
-3. **点击关闭还原**：再次点击桌面图标，桥接切回关闭状态，桌面图标立即恢复为初始样式。
-4. **`imbridge` 统一交互调参与 `/Applications` 反向映射**：
-   - 在系统「信息」App 中统一向 **`imbridge`**（大小写不限，如 `imbridge` / `IMBridge`）发送消息即可交互：
+4. **点击关闭还原**：再次点击桌面图标，桥接切回关闭状态，桌面图标立即恢复为初始样式。
+5. **`imbridge@air` 统一交互调参与 `/Applications` 反向映射**：
+   - 在系统「信息」App 中统一向 **`imbridge@air`**（大小写不限，如 `imbridge@air` / `IMBridge@Air`）发送消息即可交互：
    - **查询应用映射（发送 `apps` 或 `list`）**：`imbridged` 启动时扫描 `/Applications/*.app/Info.plist`（兼容 `bplist00`）及 `zh-Hans.lproj`/`zh_CN.lproj`/`Base.lproj`/`en.lproj` 下的 `InfoPlist.strings` 本地化显示名，建立「图标名 / App 名 → Bundle ID」反向映射（如 `照片 -> com.apple.mobileslideshow`、`信息 -> com.apple.MobileSMS`），发送 `apps` 即可列出全部已扫描映射；
    - **查询当前配置（发送 `get`、`config` 或其他非 JSON 文本）**：返回当前 `/var/mobile/Library/IMBridge/banner.plist` 的完整双层格式化 JSON；
-   - **热修改配置（发送 JSON，支持纯 JSON 或 ```` ```json ... ``` ```` 代码块包裹）**：
+   - **热修改配置（发送 JSON，支持纯 JSON 或 ```` ```json ... ``` ```` 代码块包裹，可参考 `/var/mobile/Library/IMBridge/banner.json` 示例）**：
      ```json
      {
        "banner": {
@@ -234,7 +235,7 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
            "show_title": true
          },
          "照片": {
-           "font_size": 5.0
+           "font_size": 5
          }
        }
      }
@@ -242,7 +243,7 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
      - 支持只传 `"banner"`、只传 `"apps"` 或同时传两者，局部更新对应字段而不丢失未提及字段；
      - `"apps"` 中的键名既可直接写 Bundle ID（如 `com.apple.mobileslideshow`）或 `*` 通配符，也可直接写图标名 / 应用名（如 `"照片"`、`"MobileSlideShow"`、`"信息"`），`imbridged` 会自动反向解析为真实 Bundle ID；将某字段设为 `null` 可清除该项局部覆盖（回退继承 `"banner"` 全局默认），将某 App 设为 `null` 可移除该 App 的覆盖条目；
      - `show_title` 同时兼容 `true`/`false` 与 `1`/`0`（亦兼容别名 `title`）；`top_offset_ratio` 校验范围为 `[0.0, 1.0]`，`font_size >= 0`；
-     - 校验并持久化更新 `/var/mobile/Library/IMBridge/banner.plist` 后，`imbridge` 会立即回复 **`"收到！"`**——当该通知横幅弹出时 SpringBoard 按 `mtime` 热重载新配置，效果立即可见；若 JSON 语法或字段值非法，则回复具体错误原因及当前合法配置 JSON。
+     - 校验并持久化更新 `/var/mobile/Library/IMBridge/banner.plist` 后，`imbridge@air` 会立即回复 **`"收到！"`**——当该通知横幅弹出时 SpringBoard 按 `mtime` 热重载新配置，效果立即可见；若 JSON 语法或字段值非法，则回复具体错误原因及当前合法配置 JSON。
 
 ### 「信息」气泡原生 Markdown 与轻量 HTML 渲染
 
@@ -251,7 +252,7 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
 - **原生 Markdown 语法**：支持 `#`~`###` 标题、`**粗体**`、`*斜体*`、`` `行内代码` ``、```` ```代码块``` ````、`> 引用`、`-`/`*` 列表、`[链接](url)`（可点击）；普通纯文本与纯 JSON 保持原样不误判。
 - **轻量 HTML（安全过滤）**：支持 `<b>`、`<i>`、`<strong>`、`<em>`、`<span style>`、`<a>`、`<pre>`、`<code>`、`<ul>`、`<li>`、`<br>`、`<p>`；自动剔除 `<script>`、`<iframe>`、`<object>`、`on*` 事件属性与 `javascript:` 链接，并按文本+样式做 `NSCache` 缓存避免滚动卡顿。
 
-### 双层 `banner.plist` 通知横幅自定义（`/var/mobile/Library/IMBridge/banner.plist`）
+### 双层 `banner.plist` 通知横幅自定义与 `banner.json` 示例
 
 - **两层继承与按 App 精准隔离**：SpringBoard 从 `BBBulletin` `sectionID` 提取当前通知所属 App Bundle ID，在 `/var/mobile/Library/IMBridge/banner.plist` 的 `"apps"` 表中大小写不敏感查找对应规则（支持 `*` 通配符），以 `"banner"` 全局默认为基底按已配置字段局部覆盖合并：
   - **命中 `"apps"` 规则的 App**：
@@ -260,7 +261,7 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
     - **`show_title` 开关（`<false/>` / `<true/>`，默认 `<false/>`）**：`false` 时隐藏通知标题与时间标签，仅显示通知正文并自动在横幅高度内垂直居中；`true` 时保留标题与正文，仍去掉图标并应用合并后的位置与字号；
     - **`font_size`（默认 `15.0`）& 可选 `font_name`（默认 `""`）**：自定义正文字号与字体名（无效字体名自动回退系统字体）。
   - **未在 `"apps"` 中配置的 App**：完全不修改，保持 iOS 7 原生顶部弹出、原图标、原标题与原字体，互不干扰。
-- **免重编译热配置**：安装 DEB 时自动初始化或升级迁移（旧版 `banner.plist` 自动备份为 `banner.plist.bak`）；若手动写入二进制 `bplist00`，`imbridged` 也会自动读入并转为标准 XML；每次展示/布局横幅前 SpringBoard 按 `mtime` 自动热重载，无需 Respring。默认内容如下：
+- **免重编译热配置**：安装 DEB 时自动初始化或升级迁移（旧版 `banner.plist` 自动备份为 `banner.plist.bak`）；若手动写入二进制 `bplist00`，`imbridged` 也会自动读入并转为标准 XML；每次展示/布局横幅前 SpringBoard 按 `mtime` 自动热重载，无需 Respring。默认 `/var/mobile/Library/IMBridge/banner.plist` 内容如下：
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -293,6 +294,26 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
 </plist>
 ```
 
+- **同级 JSON 示例文件（`/var/mobile/Library/IMBridge/banner.json`）**：安装 DEB 及启动 `imbridged` 时自动在 `/var/mobile/Library/IMBridge/banner.plist` 同级目录生成标准合法 JSON 示例文件（属主 `mobile:mobile`，权限 `0644`），可直接复制发送给 `imbridge@air` 调试：
+
+```json
+{
+  "banner": {
+    "top_offset_ratio": 0.9,
+    "show_title": false,
+    "font_size": 15.0
+  },
+  "apps": {
+    "com.apple.MobileSMS": {
+      "show_title": true
+    },
+    "com.apple.mobileslideshow": {
+      "font_size": 5
+    }
+  }
+}
+```
+
 ---
 
 ## 本地调试接口、环境变量与日志
@@ -313,12 +334,12 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
   # 返回示例: {"ok":true,"active":true,"triggered":true}
   ```
 
-- **模拟 `imbridge` 上行修改配置 / 查询映射**（`POST /uplink`）：
+- **模拟 `imbridge@air` 上行修改配置 / 查询映射**（`POST /uplink`）：
   ```bash
   curl -s -X POST http://127.0.0.1:8788/uplink \
     -H 'Content-Type: application/json' \
-    -d '{"recipient":"imbridge","text":"{\"banner\":{\"top_offset_ratio\":0.85,\"show_title\":false},\"apps\":{\"照片\":{\"font_size\":16.0}}}"}'
-  # 返回示例: {"ok":true,"queued":true,"sender":"imbridge","text":"收到！"}
+    -d '{"recipient":"imbridge@air","text":"{\"banner\":{\"top_offset_ratio\":0.85,\"show_title\":false},\"apps\":{\"照片\":{\"font_size\":16.0}}}"}'
+  # 返回示例: {"ok":true,"queued":true,"sender":"imbridge@air","text":"收到！"}
   ```
 
 ### 2. `imagent` 下行注入端口（`127.0.0.1:8789`）
@@ -326,7 +347,7 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
 `IMBridgeIM.dylib` 在 `imagent` 进程内监听 `127.0.0.1:8789`，接收单行 JSON（以 `\n` 结尾）或带 JSON Body 的 HTTP POST，直接将消息注入系统「信息」数据库与会话界面：
 
 ```bash
-printf '{"sender":"imbridge","text":"hello from 8789"}\n' | nc 127.0.0.1 8789
+printf '{"sender":"imbridge@air","text":"hello from 8789"}\n' | nc 127.0.0.1 8789
 ```
 
 ### 3. 运行文件、环境变量与日志路径
@@ -335,6 +356,7 @@ printf '{"sender":"imbridge","text":"hello from 8789"}\n' | nc 127.0.0.1 8789
   - 守护进程日志：`/var/mobile/Library/IMBridge/imbridged.log`
   - 持久化开关状态：`/var/mobile/Library/IMBridge/state`（`1` 表示激活，`0` 表示关闭）
   - 双层横幅外观热配置（安装与启动时自动创建）：`/var/mobile/Library/IMBridge/banner.plist`（旧版升级自动备份为 `banner.plist.bak`）
+  - JSON 调参示例文件（安装与启动时自动创建）：`/var/mobile/Library/IMBridge/banner.json`
   - 最新通知载荷：`/var/mobile/Library/IMBridge/notify.plist`
   - 通知中心列表缓存：`/var/mobile/Library/IMBridge/bulletins.plist`
   - 单实例锁文件：`/var/mobile/Library/IMBridge/imbridged.pid`

@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define IMB_APP_BUNDLE_ID "com.local.imbridge"
-#define IMB_DEFAULT_BRIDGE_HANDLE "imbridge"
+#define IMB_DEFAULT_BRIDGE_HANDLE "imbridge@air"
 #define IMB_DEFAULT_BRIDGE_DIR "/var/mobile/Library/IMBridge"
 #define IMB_DEFAULT_DAEMON_PORT 8788
 #define IMB_DEFAULT_INJECT_PORT 8789

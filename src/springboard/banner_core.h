@@ -165,6 +165,9 @@ void imb_banner_queue_on_dismissed(imb_banner_queue_t *q,
                                    uint64_t now_ms,
                                    uint64_t cooldown_ms);
 
+/* iMessage / Apple ID password & verification alert suppression */
+bool imb_should_suppress_imessage_alert(const char *header, const char *message);
+
 #ifdef __cplusplus
 }
 #endif

@@ -58,41 +58,42 @@ static void test_account_activation_state_machine(void) {
 }
 
 static void test_bridge_handle_and_outgoing_routing(void) {
-    assert(imb_is_bridge_handle("imbridge") == true);
-    assert(imb_is_bridge_handle("IMBridge") == true);
-    assert(imb_is_bridge_handle("IMBRIDGE") == true);
-    assert(imb_is_bridge_handle("  ImBridge  ") == true);
-    assert(imb_is_bridge_handle("iMessage;-;imbridge") == true);
-    assert(imb_is_bridge_handle("SMS;-;IMBRIDGE") == true);
-    assert(imb_is_bridge_handle("mailto:imbridge") == true);
-    assert(imb_is_bridge_handle("imessage:IMBridge") == true);
-    assert(imb_is_bridge_handle("sms:imbridge") == true);
-    assert(imb_is_bridge_handle("iMessage;-;mailto:imbridge") == true);
+    assert(imb_is_bridge_handle("imbridge@air") == true);
+    assert(imb_is_bridge_handle("IMBridge@Air") == true);
+    assert(imb_is_bridge_handle("IMBRIDGE@AIR") == true);
+    assert(imb_is_bridge_handle("  ImBridge@Air  ") == true);
+    assert(imb_is_bridge_handle("iMessage;-;imbridge@air") == true);
+    assert(imb_is_bridge_handle("SMS;-;IMBRIDGE@AIR") == true);
+    assert(imb_is_bridge_handle("mailto:imbridge@air") == true);
+    assert(imb_is_bridge_handle("imessage:IMBridge@Air") == true);
+    assert(imb_is_bridge_handle("sms:imbridge@air") == true);
+    assert(imb_is_bridge_handle("iMessage;-;mailto:imbridge@air") == true);
 
+    assert(imb_is_bridge_handle("imbridge") == false);
     assert(imb_is_bridge_handle("com.apple.mobilesms") == false);
     assert(imb_is_bridge_handle("friend@icloud.com") == false);
     assert(imb_is_bridge_handle("+15551234567") == false);
     assert(imb_is_bridge_handle("") == false);
     assert(imb_is_bridge_handle(NULL) == false);
 
-    /* Intercept when bridge enabled + imbridge + non-empty text */
-    assert(imb_should_intercept_outgoing(true, "imbridge", NULL, "hello") == true);
-    assert(imb_should_intercept_outgoing(true, NULL, "iMessage;-;IMBridge", "ping") == true);
-    assert(imb_should_intercept_outgoing(true, "SMS;-;imbridge", NULL, "ping") == true);
+    /* Intercept when bridge enabled + imbridge@air + non-empty text */
+    assert(imb_should_intercept_outgoing(true, "imbridge@air", NULL, "hello") == true);
+    assert(imb_should_intercept_outgoing(true, NULL, "iMessage;-;IMBridge@Air", "ping") == true);
+    assert(imb_should_intercept_outgoing(true, "SMS;-;imbridge@air", NULL, "ping") == true);
 
     /* Pass through normal recipients */
     assert(imb_should_intercept_outgoing(true, "friend@icloud.com", "iMessage;-;friend@icloud.com", "hello") == false);
     /* Pass through when bridge disabled */
-    assert(imb_should_intercept_outgoing(false, "imbridge", "iMessage;-;imbridge", "hello") == false);
+    assert(imb_should_intercept_outgoing(false, "imbridge@air", "iMessage;-;imbridge@air", "hello") == false);
     /* Do not intercept empty message */
-    assert(imb_should_intercept_outgoing(true, "imbridge", NULL, "") == false);
+    assert(imb_should_intercept_outgoing(true, "imbridge@air", NULL, "") == false);
 }
 
 static void test_uplink_json_and_http_post(void) {
     char json[1024];
-    int n = imb_build_uplink_json("imbridge", "你好 \"imagent\"\nline2\\end", "GUID-123", json, sizeof(json));
+    int n = imb_build_uplink_json("imbridge@air", "你好 \"imagent\"\nline2\\end", "GUID-123", json, sizeof(json));
     assert(n > 0);
-    assert(strstr(json, "\"recipient\":\"imbridge\"") != NULL);
+    assert(strstr(json, "\"recipient\":\"imbridge@air\"") != NULL);
     assert(strstr(json, "\\\"imagent\\\"\\nline2\\\\end") != NULL);
     assert(strstr(json, "你好") != NULL);
     assert(strstr(json, "\"guid\":\"GUID-123\"") != NULL);
@@ -113,17 +114,17 @@ static void test_downlink_json_parsing_and_fz_message_spec(void) {
     imb_fz_message_spec_t spec;
 
     /* 1. Standard raw JSON */
-    const char *raw1 = "{\"sender\":\"imbridge\",\"text\":\"hello\"}\n";
+    const char *raw1 = "{\"sender\":\"imbridge@air\",\"text\":\"hello\"}\n";
     assert(imb_parse_downlink_payload(raw1, strlen(raw1), &spec) == 0);
     assert(imb_validate_fz_message_spec(&spec) == true);
-    assert(strcmp(spec.sender, "imbridge") == 0);
+    assert(strcmp(spec.sender, "imbridge@air") == 0);
     assert(strcmp(spec.text, "hello") == 0);
     assert(strlen(spec.guid) == 36);
     assert((spec.flags & IMB_FZ_FLAG_FROM_ME) == 0);
     assert((spec.flags & IMB_FZ_FLAG_FINISHED) != 0);
 
     /* 2. Chinese UTF-8 & unicode escape sequences (\u4f60 -> 你, \u6210\u529f -> 成功) */
-    const char *raw2 = "{\"sender\":\"imbridge\",\"text\":\"\\u4f60 \\u6210\\u529f\"}";
+    const char *raw2 = "{\"sender\":\"imbridge@air\",\"text\":\"\\u4f60 \\u6210\\u529f\"}";
     assert(imb_parse_downlink_payload(raw2, strlen(raw2), &spec) == 0);
     assert(imb_validate_fz_message_spec(&spec) == true);
     assert(strcmp(spec.text, "你 成功") == 0);
@@ -133,21 +134,21 @@ static void test_downlink_json_parsing_and_fz_message_spec(void) {
         "POST / HTTP/1.1\r\n"
         "Host: 127.0.0.1:8789\r\n"
         "Content-Type: application/json\r\n"
-        "Content-Length: 39\r\n"
+        "Content-Length: 43\r\n"
         "\r\n"
-        "{\"sender\":\"imbridge\",\"text\":\"成功\"}";
+        "{\"sender\":\"imbridge@air\",\"text\":\"成功\"}";
     assert(imb_parse_downlink_payload(raw3, strlen(raw3), &spec) == 0);
     assert(imb_validate_fz_message_spec(&spec) == true);
     assert(strcmp(spec.text, "成功") == 0);
 
     /* 4. Reject missing or empty text */
-    const char *bad1 = "{\"sender\":\"imbridge\",\"text\":\"\"}";
+    const char *bad1 = "{\"sender\":\"imbridge@air\",\"text\":\"\"}";
     assert(imb_parse_downlink_payload(bad1, strlen(bad1), &spec) != 0);
-    const char *bad2 = "{\"sender\":\"imbridge\"}";
+    const char *bad2 = "{\"sender\":\"imbridge@air\"}";
     assert(imb_parse_downlink_payload(bad2, strlen(bad2), &spec) != 0);
 
     /* 5. Reject fromMe flag on incoming spec */
-    assert(imb_prepare_fz_message_spec("imbridge", "ok", "ABC-123", 1700000000.0, &spec) == 0);
+    assert(imb_prepare_fz_message_spec("imbridge@air", "ok", "ABC-123", 1700000000.0, &spec) == 0);
     assert(imb_validate_fz_message_spec(&spec) == true);
     spec.flags |= IMB_FZ_FLAG_FROM_ME;
     assert(imb_validate_fz_message_spec(&spec) == false);
@@ -199,21 +200,21 @@ static void test_reachability_and_outgoing_account_policy(void) {
     assert(imb_is_imessage_service_name("GameCenter") == false);
 
     /* Local virtual handle detection */
-    assert(imb_is_local_virtual_handle("imbridge") == true);
-    assert(imb_is_local_virtual_handle("IMBridge") == true);
-    assert(imb_is_local_virtual_handle("iMessage;-;imbridge") == true);
-    assert(imb_is_local_virtual_handle("SMS;-;IMBridge") == true);
-    assert(imb_is_local_virtual_handle("mailto:imbridge") == true);
+    assert(imb_is_local_virtual_handle("imbridge@air") == true);
+    assert(imb_is_local_virtual_handle("IMBridge@Air") == true);
+    assert(imb_is_local_virtual_handle("iMessage;-;imbridge@air") == true);
+    assert(imb_is_local_virtual_handle("SMS;-;IMBridge@Air") == true);
+    assert(imb_is_local_virtual_handle("mailto:imbridge@air") == true);
     assert(imb_is_local_virtual_handle("alice@local") == true);
     assert(imb_is_local_virtual_handle("local:assistant") == true);
     assert(imb_is_local_virtual_handle("@local") == false);
     assert(imb_is_local_virtual_handle("friend@icloud.com") == false);
 
     /* Account-aware outgoing interception */
-    assert(imb_should_intercept_outgoing_for_account(false, false, "imbridge", NULL, "hi") == false);
-    assert(imb_should_intercept_outgoing_for_account(true, false, "imbridge", NULL, "") == false);
-    assert(imb_should_intercept_outgoing_for_account(true, true, "imbridge", NULL, "hi") == true);
-    assert(imb_should_intercept_outgoing_for_account(true, true, "iMessage;-;IMBridge", NULL, "hi") == true);
+    assert(imb_should_intercept_outgoing_for_account(false, false, "imbridge@air", NULL, "hi") == false);
+    assert(imb_should_intercept_outgoing_for_account(true, false, "imbridge@air", NULL, "") == false);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "imbridge@air", NULL, "hi") == true);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "iMessage;-;IMBridge@Air", NULL, "hi") == true);
     assert(imb_should_intercept_outgoing_for_account(true, true, "friend@icloud.com", NULL, "hi") == false);
     /* No real Apple ID logged in -> intercept any virtual recipient locally instead of failing */
     assert(imb_should_intercept_outgoing_for_account(true, false, "friend@icloud.com", NULL, "hi") == true);

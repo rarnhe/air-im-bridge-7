@@ -382,7 +382,7 @@ bool imb_banner_queue_enqueue(imb_banner_queue_t *q,
     }
     imb_banner_item_t *slot = &q->items[q->tail];
     memset(slot, 0, sizeof(*slot));
-    const char *safe_title = (title && title[0] != '\0') ? title : "imbridge";
+    const char *safe_title = (title && title[0] != '\0') ? title : "imbridge@air";
     snprintf(slot->title, sizeof(slot->title), "%s", safe_title);
     snprintf(slot->message, sizeof(slot->message), "%s", message);
     slot->delay_ms = (delay_ms >= 0.0) ? delay_ms : 0.0;
@@ -442,4 +442,83 @@ void imb_banner_queue_on_dismissed(imb_banner_queue_t *q,
     }
     q->is_presenting = false;
     q->next_eligible_ms = now_ms + cooldown_ms;
+}
+
+static bool imb_banner_icontains(const char *haystack, const char *needle) {
+    if (!haystack || !needle || needle[0] == '\0') {
+        return false;
+    }
+    size_t hlen = strlen(haystack);
+    size_t nlen = strlen(needle);
+    if (nlen > hlen) {
+        return false;
+    }
+    for (size_t i = 0; i + nlen <= hlen; i++) {
+        bool match = true;
+        for (size_t j = 0; j < nlen; j++) {
+            if (tolower((unsigned char)haystack[i + j]) != tolower((unsigned char)needle[j])) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool imb_alert_has_account_keyword(const char *text) {
+    if (!text || text[0] == '\0') {
+        return false;
+    }
+    static const char *const kAccountKeywords[] = {
+        "imessage",
+        "facetime",
+        "apple id",
+        "appleid"
+    };
+    for (size_t i = 0; i < sizeof(kAccountKeywords) / sizeof(kAccountKeywords[0]); i++) {
+        if (imb_banner_icontains(text, kAccountKeywords[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool imb_alert_has_prompt_keyword(const char *text) {
+    if (!text || text[0] == '\0') {
+        return false;
+    }
+    static const char *const kPromptKeywords[] = {
+        "\xe5\xaf\x86\xe7\xa0\x81",             /* 密码 */
+        "\xe4\xbb\xa3\xe7\xa0\x81",             /* 代码 */
+        "\xe9\xaa\x8c\xe8\xaf\x81",             /* 验证 */
+        "\xe7\x99\xbb\xe5\xbd\x95",             /* 登录 */
+        "\xe7\x99\xbb\xe5\x85\xa5",             /* 登入 */
+        "\xe6\xbf\x80\xe6\xb4\xbb",             /* 激活 */
+        "password",
+        "code",
+        "sign in",
+        "signin",
+        "verify",
+        "verification",
+        "activation",
+        "activate"
+    };
+    for (size_t i = 0; i < sizeof(kPromptKeywords) / sizeof(kPromptKeywords[0]); i++) {
+        if (imb_banner_icontains(text, kPromptKeywords[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool imb_should_suppress_imessage_alert(const char *header, const char *message) {
+    bool has_account = imb_alert_has_account_keyword(header) || imb_alert_has_account_keyword(message);
+    if (!has_account) {
+        return false;
+    }
+    bool has_prompt = imb_alert_has_prompt_keyword(header) || imb_alert_has_prompt_keyword(message);
+    return has_prompt;
 }

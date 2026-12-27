@@ -56,6 +56,9 @@ static UIImage *(*orig_SBApplicationIcon_generateIconImage)(id, SEL, int) = NULL
 static void (*orig_SBApplicationIcon_launchFromLocation)(id, SEL, int) = NULL;
 static void (*orig_SBApplicationIcon_launchFromLocationContext)(id, SEL, int, id) = NULL;
 static id (*orig_SBApplicationIcon_badgeNumberOrString)(id, SEL) = NULL;
+static BOOL (*orig_SBApplicationIcon_allowsUninstall)(id, SEL) = NULL;
+static BOOL (*orig_SBIcon_allowsUninstall)(id, SEL) = NULL;
+static void (*orig_SBAlertItemsController_activateAlertItem)(id, SEL, id) = NULL;
 static void (*orig_SBIconController_iconTapped)(id, SEL, id) = NULL;
 static void (*orig_SBIconController_launchIcon)(id, SEL, id) = NULL;
 static void (*orig_SBUIController_activateApplicationAnimated)(id, SEL, id) = NULL;
@@ -429,6 +432,11 @@ static BOOL IsBulletinPluginActive(void) {
 - (void)_dismissBanner:(id)banner withReason:(NSInteger)reason;
 - (void)dismissBannerViewWithReason:(NSInteger)reason completion:(id)completion;
 - (void)_tryToDismissWithAnimation:(BOOL)animated reason:(NSInteger)reason;
+- (NSString *)alertHeader;
+- (NSString *)alertMessage;
+- (NSString *)title;
+- (NSString *)message;
+- (void)cancel;
 @end
 
 static BOOL ReadDiskState(void) {
@@ -712,7 +720,7 @@ static void EnsureDaemonRunning(void) {
 /* ==================== Sequential Queue & Direct Bulletin Delivery ==================== */
 
 static void PresentSystemBannerDirect(NSString *title, NSString *message) {
-    NSString *safeTitle = (title && title.length > 0) ? title : @"imbridge";
+    NSString *safeTitle = (title && title.length > 0) ? title : @"imbridge@air";
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
     if (safeMsg.length == 0) return;
 
@@ -872,7 +880,7 @@ static void PumpNextQueuedBanner(void) {
     uint64_t now = CurrentTimeMs();
     imb_banner_item_t nextItem;
     if (imb_banner_queue_on_ready_to_present(&gBannerQueue, now, &nextItem)) {
-        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"imbridge";
+        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"imbridge@air";
         NSString *msg = [NSString stringWithUTF8String:nextItem.message] ?: @"";
         TweakAppendLog([NSString stringWithFormat:@"Presenting queued bottom banner: %@", msg]);
         PresentSystemBannerDirect(title, msg);
@@ -890,7 +898,7 @@ static void PumpNextQueuedBanner(void) {
 
 static void EnqueueSequentialMessages(NSString *title, NSArray *messages, double intervalMs) {
     if (!messages || messages.count == 0) return;
-    const char *cTitle = [title UTF8String] ?: "imbridge";
+    const char *cTitle = [title UTF8String] ?: "imbridge@air";
     for (id obj in messages) {
         if (![obj isKindOfClass:[NSString class]]) continue;
         NSString *s = (NSString *)obj;
@@ -997,6 +1005,83 @@ static id hook_SBApplicationIcon_badgeNumberOrString(id self, SEL _cmd) {
     return orig_SBApplicationIcon_badgeNumberOrString
         ? orig_SBApplicationIcon_badgeNumberOrString(self, _cmd)
         : nil;
+}
+
+static BOOL hook_SBApplicationIcon_allowsUninstall(id self, SEL _cmd) {
+    if (IsBridgeIcon(self)) {
+        return NO;
+    }
+    return orig_SBApplicationIcon_allowsUninstall
+        ? orig_SBApplicationIcon_allowsUninstall(self, _cmd)
+        : YES;
+}
+
+static BOOL hook_SBIcon_allowsUninstall(id self, SEL _cmd) {
+    if (IsBridgeIcon(self)) {
+        return NO;
+    }
+    return orig_SBIcon_allowsUninstall
+        ? orig_SBIcon_allowsUninstall(self, _cmd)
+        : YES;
+}
+
+static void ExtractAlertItemText(id item, NSString **outHeader, NSString **outMessage) {
+    NSString *header = nil;
+    NSString *msg = nil;
+    if (item) {
+        if ([item respondsToSelector:@selector(alertHeader)]) {
+            id v = [item alertHeader];
+            if ([v isKindOfClass:[NSString class]]) header = (NSString *)v;
+        }
+        if ((!header || header.length == 0) && [item respondsToSelector:@selector(title)]) {
+            id v = [item title];
+            if ([v isKindOfClass:[NSString class]]) header = (NSString *)v;
+        }
+        if (!header || header.length == 0) {
+            Ivar hIvar = class_getInstanceVariable(object_getClass(item), "_alertHeader");
+            if (hIvar) {
+                id v = object_getIvar(item, hIvar);
+                if ([v isKindOfClass:[NSString class]]) header = (NSString *)v;
+            }
+        }
+        if ([item respondsToSelector:@selector(alertMessage)]) {
+            id v = [item alertMessage];
+            if ([v isKindOfClass:[NSString class]]) msg = (NSString *)v;
+        }
+        if ((!msg || msg.length == 0) && [item respondsToSelector:@selector(message)]) {
+            id v = [item message];
+            if ([v isKindOfClass:[NSString class]]) msg = (NSString *)v;
+        }
+        if (!msg || msg.length == 0) {
+            Ivar mIvar = class_getInstanceVariable(object_getClass(item), "_alertMessage");
+            if (mIvar) {
+                id v = object_getIvar(item, mIvar);
+                if ([v isKindOfClass:[NSString class]]) msg = (NSString *)v;
+            }
+        }
+    }
+    if (outHeader) *outHeader = header;
+    if (outMessage) *outMessage = msg;
+}
+
+static void hook_SBAlertItemsController_activateAlertItem(id self, SEL _cmd, id item) {
+    if (item) {
+        NSString *header = nil;
+        NSString *msg = nil;
+        ExtractAlertItemText(item, &header, &msg);
+        if (imb_should_suppress_imessage_alert(header ? [header UTF8String] : NULL,
+                                               msg ? [msg UTF8String] : NULL)) {
+            TweakAppendLog([NSString stringWithFormat:@"Suppressed iMessage/AppleID alert (%@): header=%@ msg=%@",
+                            NSStringFromClass([item class]), header ?: @"", msg ?: @""]);
+            if ([item respondsToSelector:@selector(cancel)]) {
+                [item cancel];
+            }
+            return;
+        }
+    }
+    if (orig_SBAlertItemsController_activateAlertItem) {
+        orig_SBAlertItemsController_activateAlertItem(self, _cmd, item);
+    }
 }
 
 static void hook_SBIconController_iconTapped(id self, SEL _cmd, id iconView) {
@@ -2366,7 +2451,7 @@ static void IMBridgeSpringBoardInit(void) {
         unlink([plistPath UTF8String]);
         if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
 
-        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"imbridge";
+        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"imbridge@air";
         double intervalMs = [payload[@"interval_ms"] respondsToSelector:@selector(doubleValue)]
             ? [payload[@"interval_ms"] doubleValue] : 1200.0;
 
@@ -2401,6 +2486,13 @@ static void IMBridgeSpringBoardInit(void) {
     });
 
     /* Icon & App Launch Hooks */
+    Class baseIconClass = objc_getClass("SBIcon");
+    SEL allowsUninstallSel = NSSelectorFromString(@"allowsUninstall");
+    if (baseIconClass) {
+        InstallHookIfPresent(baseIconClass, allowsUninstallSel,
+                             (IMP)hook_SBIcon_allowsUninstall, (IMP *)&orig_SBIcon_allowsUninstall);
+    }
+
     Class iconClass = objc_getClass("SBApplicationIcon");
     if (iconClass) {
         InstallHookIfPresent(iconClass, @selector(generateIconImage:),
@@ -2411,6 +2503,19 @@ static void IMBridgeSpringBoardInit(void) {
                              (IMP)hook_SBApplicationIcon_launchFromLocationContext, (IMP *)&orig_SBApplicationIcon_launchFromLocationContext);
         InstallHookIfPresent(iconClass, @selector(badgeNumberOrString),
                              (IMP)hook_SBApplicationIcon_badgeNumberOrString, (IMP *)&orig_SBApplicationIcon_badgeNumberOrString);
+        Method mAllows = class_getInstanceMethod(iconClass, allowsUninstallSel);
+        Class superCls = class_getSuperclass(iconClass);
+        Method mSuperAllows = superCls ? class_getInstanceMethod(superCls, allowsUninstallSel) : NULL;
+        if (mAllows && mAllows != mSuperAllows) {
+            MSHookMessageEx(iconClass, allowsUninstallSel,
+                            (IMP)hook_SBApplicationIcon_allowsUninstall, (IMP *)&orig_SBApplicationIcon_allowsUninstall);
+        }
+    }
+
+    Class alertCtrlClass = objc_getClass("SBAlertItemsController");
+    if (alertCtrlClass) {
+        InstallHookIfPresent(alertCtrlClass, NSSelectorFromString(@"activateAlertItem:"),
+                             (IMP)hook_SBAlertItemsController_activateAlertItem, (IMP *)&orig_SBAlertItemsController_activateAlertItem);
     }
 
     Class iconControllerClass = objc_getClass("SBIconController");

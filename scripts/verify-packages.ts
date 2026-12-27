@@ -342,6 +342,7 @@ function verifyIpa(): void {
   assert.equal(info.CFBundleIdentifier, 'com.local.imbridge');
   assert.equal(info.CFBundleExecutable, 'IMBridge');
   assert.equal(info.CFBundleName, 'IMBridge');
+  assert.equal(info.CFBundleDisplayName, 'IM Bridge');
   assert.equal(info.MinimumOSVersion, '7.0');
   assert.equal(info.UIApplicationExitsOnSuspend, true);
 
@@ -516,9 +517,21 @@ function verifyDeb(): void {
     const defaultApps = asDict(defaultBannerPlist.apps, 'postinst banner.plist apps');
     assert.equal(asDict(defaultApps['com.apple.MobileSMS'], 'MobileSMS override').show_title, true);
     assert.equal(asDict(defaultApps['com.apple.mobileslideshow'], 'mobileslideshow override').font_size, 5.0);
+    assert.ok(postinstText.includes('/var/mobile/Library/IMBridge/banner.json'), 'DEBIAN/postinst missing /var/mobile/Library/IMBridge/banner.json initialization');
+    const jsonMatch = /<<'JSON_EOF'\r?\n([\s\S]*?)\r?\nJSON_EOF/.exec(postinstText);
+    assert.ok(jsonMatch, 'DEBIAN/postinst missing JSON_EOF heredoc');
+    const defaultBannerJson = JSON.parse(jsonMatch[1]) as {
+      banner?: { top_offset_ratio?: number; show_title?: boolean; font_size?: number };
+      apps?: Record<string, { show_title?: boolean; font_size?: number }>;
+    };
+    assert.equal(defaultBannerJson.banner?.top_offset_ratio, 0.9);
+    assert.equal(defaultBannerJson.banner?.show_title, false);
+    assert.equal(defaultBannerJson.banner?.font_size, 15.0);
+    assert.equal(defaultBannerJson.apps?.['com.apple.MobileSMS']?.show_title, true);
+    assert.equal(defaultBannerJson.apps?.['com.apple.mobileslideshow']?.font_size, 5);
     assert.ok(
-      postinstText.includes('chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist'),
-      'DEBIAN/postinst missing 0644 permission for banner.plist'
+      postinstText.includes('chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.json'),
+      'DEBIAN/postinst missing 0644 permission for banner.plist and banner.json'
     );
     assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
     assert.ok(postinstText.includes('chown -R root:wheel /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle'), 'DEBIAN/postinst missing bundle chown root:wheel');

@@ -276,6 +276,7 @@ function assertPlistsValid(): void {
 
   const appPlist = readPlist('src/Resources/Info.plist');
   assert.equal(appPlist.CFBundleIdentifier, 'com.local.imbridge');
+  assert.equal(appPlist.CFBundleDisplayName, 'IM Bridge');
   assert.equal(appPlist.CFBundleExecutable, 'IMBridge');
   assert.equal(appPlist.MinimumOSVersion, '7.0');
   assert.equal(appPlist.UIApplicationExitsOnSuspend, true);
@@ -343,8 +344,8 @@ function assertProtocolAlignment(): void {
   assert.ok(msgH.includes('8789'));
   assert.ok(
     msgH.includes('IMB_DEFAULT_BRIDGE_HANDLE') &&
-      msgH.includes('"imbridge"') &&
-      (msgM.includes('"imbridge"') || msgM.includes('IMB_DEFAULT_BRIDGE_HANDLE'))
+      msgH.includes('"imbridge@air"') &&
+      (msgM.includes('"imbridge@air"') || msgM.includes('IMB_DEFAULT_BRIDGE_HANDLE'))
   );
   assert.ok(msgM.includes('FZMessage'));
   assert.ok(msgM.includes('didSendMessage:forChat:style:'));
@@ -353,6 +354,9 @@ function assertProtocolAlignment(): void {
   assert.ok(msgM.includes('activeSessions') && msgM.includes('createSessionIfNecessary'));
   assert.ok(msgM.includes('CNFRegWizardController'));
   assert.ok(msgM.includes('IMAccount') && msgM.includes('IMDAccount'));
+  assert.ok(msgM.includes('registrationAlertInfo'));
+  assert.ok(msgM.includes('registrationError'));
+  assert.ok(msgM.includes('setRegistrationStatus:error:alertInfo:'));
 
   for (const iconName of [
     'Icon-76@2x.png',
@@ -383,6 +387,9 @@ function assertProtocolAlignment(): void {
   assert.ok(tweakM.includes('SBBannerContextView'));
   assert.ok(tweakM.includes('SBDefaultBannerTextView'));
   assert.ok(tweakM.includes('SBDefaultBannerView'));
+  assert.ok(tweakM.includes('allowsUninstall'));
+  assert.ok(tweakM.includes('SBAlertItemsController'));
+  assert.ok(tweakM.includes('imb_should_suppress_imessage_alert'));
   assert.ok(tweakM.includes('banner.plist'));
   assert.ok(tweakM.includes('imb_banner_store_resolve'));
   assert.ok(tweakM.includes('top_offset_ratio'));
@@ -395,7 +402,7 @@ function assertProtocolAlignment(): void {
   assert.ok(tweakM.includes('self.bounds') || tweakM.includes('container.bounds'));
 
   /* Ensure deprecated virtual handles are completely removed */
-  const bannedHandles = ['-' + 'banner', 'bot' + '@local', 'imbridge' + '@air'];
+  const bannedHandles = ['-' + 'banner', 'bot' + '@local'];
   const scanDirs = [
     SRC_DIR,
     path.join(REPO_ROOT, 'tests'),

@@ -340,6 +340,22 @@ static void EnsureBannerPlistReadableAsXML(mb_daemon_ctx_t *ctx) {
     pthread_mutex_unlock(&ctx->banner_mu);
 }
 
+static void EnsureBannerExampleJSONExists(mb_daemon_ctx_t *ctx) {
+    if (!ctx || ctx->banner_example_json_path[0] == '\0') return;
+
+    pthread_mutex_lock(&ctx->banner_mu);
+    if (access(ctx->banner_example_json_path, F_OK) != 0) {
+        NSString *path = NSUTF8Str(ctx->banner_example_json_path);
+        if (mb_write_banner_example_json(ctx->banner_example_json_path) == 0) {
+            AppendLogNS([NSString stringWithFormat:@"Initialized example banner.json at %@", path]);
+        } else {
+            AppendLogNS([NSString stringWithFormat:@"Failed to initialize banner.json at %@: %@",
+                         path, NSUTF8Str(strerror(errno))]);
+        }
+    }
+    pthread_mutex_unlock(&ctx->banner_mu);
+}
+
 static void RefreshAppRegistryWithFoundation(mb_daemon_ctx_t *ctx) {
     if (!ctx) return;
 
@@ -895,6 +911,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
     ConfigureLogger(self->_core.log_path);
     unlink(self->_core.notify_plist_path);
     EnsureBannerPlistReadableAsXML(&self->_core);
+    EnsureBannerExampleJSONExists(&self->_core);
     RefreshAppRegistryWithFoundation(&self->_core);
 
     int lockFD = -1;

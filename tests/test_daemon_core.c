@@ -136,21 +136,22 @@ static void test_config_pid_lock_and_state(void) {
 
 static void test_bridge_recipient_and_json_helpers(void) {
     char norm[128] = {0};
-    assert(mb_is_bridge_recipient("imbridge", norm, sizeof(norm)) == 1);
-    assert(strcmp(norm, "imbridge") == 0);
-    assert(mb_is_bridge_recipient("IMBridge", norm, sizeof(norm)) == 1);
-    assert(strcmp(norm, "imbridge") == 0);
-    assert(mb_is_bridge_recipient("iMessage;-;imbridge", norm, sizeof(norm)) == 1);
-    assert(strcmp(norm, "imbridge") == 0);
-    assert(mb_is_bridge_recipient("SMS;-;IMBRIDGE", norm, sizeof(norm)) == 1);
-    assert(strcmp(norm, "imbridge") == 0);
-    assert(mb_is_bridge_recipient("mailto:imbridge", norm, sizeof(norm)) == 1);
-    assert(strcmp(norm, "imbridge") == 0);
-    assert(mb_is_bridge_recipient("imessage:IMBridge", norm, sizeof(norm)) == 1);
-    assert(strcmp(norm, "imbridge") == 0);
-    assert(mb_is_bridge_recipient("sms:imbridge", norm, sizeof(norm)) == 1);
-    assert(strcmp(norm, "imbridge") == 0);
+    assert(mb_is_bridge_recipient("imbridge@air", norm, sizeof(norm)) == 1);
+    assert(strcmp(norm, "imbridge@air") == 0);
+    assert(mb_is_bridge_recipient("IMBridge@Air", norm, sizeof(norm)) == 1);
+    assert(strcmp(norm, "imbridge@air") == 0);
+    assert(mb_is_bridge_recipient("iMessage;-;imbridge@air", norm, sizeof(norm)) == 1);
+    assert(strcmp(norm, "imbridge@air") == 0);
+    assert(mb_is_bridge_recipient("SMS;-;IMBRIDGE@AIR", norm, sizeof(norm)) == 1);
+    assert(strcmp(norm, "imbridge@air") == 0);
+    assert(mb_is_bridge_recipient("mailto:imbridge@air", norm, sizeof(norm)) == 1);
+    assert(strcmp(norm, "imbridge@air") == 0);
+    assert(mb_is_bridge_recipient("imessage:IMBridge@Air", norm, sizeof(norm)) == 1);
+    assert(strcmp(norm, "imbridge@air") == 0);
+    assert(mb_is_bridge_recipient("sms:imbridge@air", norm, sizeof(norm)) == 1);
+    assert(strcmp(norm, "imbridge@air") == 0);
 
+    assert(mb_is_bridge_recipient("imbridge", norm, sizeof(norm)) == 0);
     assert(mb_is_bridge_recipient("alice@icloud.com", norm, sizeof(norm)) == 0);
     assert(mb_is_bridge_recipient("", norm, sizeof(norm)) == 0);
     assert(mb_is_bridge_recipient(NULL, norm, sizeof(norm)) == 0);
@@ -160,18 +161,18 @@ static void test_bridge_recipient_and_json_helpers(void) {
     assert(strcmp(esc, "a\\\"b\\\\c\\n中") == 0);
 
     const char *nested_json =
-        "{\"meta\":{\"id\":123,\"arr\":[1,2]},\"recipient\":\"iMessage;-;imbridge\",\"text\":\"\\u4f60\\\"hi\\\"\"}";
+        "{\"meta\":{\"id\":123,\"arr\":[1,2]},\"recipient\":\"iMessage;-;imbridge@air\",\"text\":\"\\u4f60\\\"hi\\\"\"}";
     char rec[128] = {0};
     char txt[256] = {0};
     assert(mb_json_extract_string(nested_json, strlen(nested_json), "recipient", rec, sizeof(rec)) == 0);
-    assert(strcmp(rec, "iMessage;-;imbridge") == 0);
+    assert(strcmp(rec, "iMessage;-;imbridge@air") == 0);
     assert(mb_json_extract_string(nested_json, strlen(nested_json), "text", txt, sizeof(txt)) == 0);
     assert(strcmp(txt, "你\"hi\"") == 0);
 
     char payload[512];
-    int plen = mb_build_inject_payload("imbridge", "收到！", payload, sizeof(payload));
+    int plen = mb_build_inject_payload("imbridge@air", "收到！", payload, sizeof(payload));
     assert(plen > 0);
-    assert(strstr(payload, "\"sender\":\"imbridge\"") != NULL);
+    assert(strstr(payload, "\"sender\":\"imbridge@air\"") != NULL);
     assert(strstr(payload, "\"text\":\"收到！\"") != NULL);
     assert(payload[plen - 1] == '\n');
 
@@ -179,7 +180,7 @@ static void test_bridge_recipient_and_json_helpers(void) {
     assert(mkdtemp(tmpdir) != NULL);
     char plist_path[600];
     assert(mb_build_path(plist_path, sizeof(plist_path), tmpdir, MB_NOTIFY_PLIST_FILENAME) == 0);
-    assert(mb_write_notify_plist(plist_path, "IMBridge", "你 & <收到>", "imbridge", 1, 1700000000.5) == 0);
+    assert(mb_write_notify_plist(plist_path, "IMBridge", "你 & <收到>", "imbridge@air", 1, 1700000000.5) == 0);
 
     FILE *fp = fopen(plist_path, "r");
     assert(fp != NULL);
@@ -340,6 +341,25 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(strstr(xml, "<true/>") != NULL);
     assert(strstr(xml, "<bool>") == NULL);
 
+    /* Standard example banner.json side-by-side with banner.plist */
+    char example_json_path[600];
+    assert(mb_build_path(example_json_path, sizeof(example_json_path), tmpdir, MB_BANNER_EXAMPLE_JSON_FILE) == 0);
+    assert(mb_write_banner_example_json(example_json_path) == 0);
+    fp = fopen(example_json_path, "r");
+    assert(fp != NULL);
+    char ex_json[2048];
+    size_t ejr = fread(ex_json, 1, sizeof(ex_json) - 1, fp);
+    fclose(fp);
+    ex_json[ejr] = '\0';
+    assert(strstr(ex_json, "\"banner\"") != NULL);
+    assert(strstr(ex_json, "\"top_offset_ratio\": 0.9") != NULL);
+    assert(strstr(ex_json, "\"show_title\": false") != NULL);
+    assert(strstr(ex_json, "\"font_size\": 15.0") != NULL);
+    assert(strstr(ex_json, "\"com.apple.MobileSMS\"") != NULL);
+    assert(strstr(ex_json, "\"show_title\": true") != NULL);
+    assert(strstr(ex_json, "\"com.apple.mobileslideshow\"") != NULL);
+    assert(strstr(ex_json, "\"font_size\": 5") != NULL);
+
     mb_banner_store_t loaded;
     assert(mb_read_banner_plist(plist_path, &loaded) == 0);
     assert(approx_eq(loaded.banner.top_offset_ratio, 0.9));
@@ -354,8 +374,14 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     mb_app_registry_t reg;
     assert(mb_scan_applications_dir(appsdir, &reg) == 0);
 
-    /* Partial fenced JSON update with app icon name resolution preserves untouched fields */
+    /* Example banner.json itself must be accepted cleanly by mb_apply_banner_store_json */
     char err_buf[256] = {0};
+    mb_banner_store_t example_parsed;
+    mb_banner_store_init(&example_parsed);
+    assert(mb_apply_banner_store_json(&example_parsed, &reg, ex_json, ejr, err_buf, sizeof(err_buf)) == 0);
+    assert(approx_eq(example_parsed.apps[1].font_size, 5.0));
+
+    /* Partial fenced JSON update with app icon name resolution preserves untouched fields */
     const char *fenced =
         "```json\n"
         "{\"banner\": {\"top_offset_ratio\": 0.8}, "
@@ -375,7 +401,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(approx_eq(loaded.banner.top_offset_ratio, 0.8));
     assert(mb_apply_banner_store_json(&loaded, &reg, "{\"unknown_key\": 1}", 18, err_buf, sizeof(err_buf)) == -1);
 
-    /* Full HTTP POST /uplink flow with unified imbridge recipient */
+    /* Full HTTP POST /uplink flow with unified imbridge@air recipient */
     mb_daemon_config_t dcfg;
     mb_daemon_config_init(&dcfg);
     snprintf(dcfg.bridge_dir, sizeof(dcfg.bridge_dir), "%s", tmpdir);
@@ -422,7 +448,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(strstr(resp.body, "ignored_recipient") != NULL);
 
     /* 1. "apps" query -> replies with scanned /Applications list */
-    const char *apps_body = "{\"recipient\":\"imbridge\",\"text\":\"apps\"}";
+    const char *apps_body = "{\"recipient\":\"imbridge@air\",\"text\":\"apps\"}";
     rlen = snprintf(req_buf, sizeof(req_buf),
                     "POST /uplink HTTP/1.1\r\nContent-Length: %zu\r\n\r\n%s",
                     strlen(apps_body), apps_body);
@@ -431,7 +457,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(resp.status_code == 200);
 
     /* 2. "get" query -> replies with dual-layer JSON */
-    const char *get_body = "{\"recipient\":\"iMessage;-;IMBridge\",\"text\":\"get\"}";
+    const char *get_body = "{\"recipient\":\"iMessage;-;IMBridge@Air\",\"text\":\"get\"}";
     rlen = snprintf(req_buf, sizeof(req_buf),
                     "POST /uplink HTTP/1.1\r\nContent-Length: %zu\r\n\r\n%s",
                     strlen(get_body), get_body);
@@ -441,7 +467,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
 
     /* 3. Dual-layer JSON with Chinese app display name ("照片") -> updates banner.plist and replies "收到！" */
     const char *upd_body =
-        "{\"recipient\":\"SMS;-;imbridge\",\"text\":\"```json\\n{\\\"banner\\\":{\\\"top_offset_ratio\\\":0.75},\\\"apps\\\":{\\\"照片\\\":{\\\"font_size\\\":11}}}\\n```\"}";
+        "{\"recipient\":\"SMS;-;imbridge@air\",\"text\":\"```json\\n{\\\"banner\\\":{\\\"top_offset_ratio\\\":0.75},\\\"apps\\\":{\\\"照片\\\":{\\\"font_size\\\":11}}}\\n```\"}";
     rlen = snprintf(req_buf, sizeof(req_buf),
                     "POST /uplink HTTP/1.1\r\nContent-Length: %zu\r\n\r\n%s",
                     strlen(upd_body), upd_body);
@@ -450,7 +476,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(resp.status_code == 200);
 
     /* 4. Invalid JSON -> replies error + current JSON (never "收到！") */
-    const char *bad_body = "{\"recipient\":\"imbridge\",\"text\":\"{bad_json\"}";
+    const char *bad_body = "{\"recipient\":\"imbridge@air\",\"text\":\"{bad_json\"}";
     rlen = snprintf(req_buf, sizeof(req_buf),
                     "POST /uplink HTTP/1.1\r\nContent-Length: %zu\r\n\r\n%s",
                     strlen(bad_body), bad_body);
@@ -468,19 +494,19 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
 
     pthread_mutex_lock(&cap.mu);
     assert(cap.count == 4);
-    assert(strcmp(cap.senders[0], "imbridge") == 0);
+    assert(strcmp(cap.senders[0], "imbridge@air") == 0);
     assert(strstr(cap.texts[0], "com.apple.mobileslideshow") != NULL);
     assert(strstr(cap.texts[0], "com.apple.MobileSMS") != NULL);
 
-    assert(strcmp(cap.senders[1], "imbridge") == 0);
+    assert(strcmp(cap.senders[1], "imbridge@air") == 0);
     assert(strstr(cap.texts[1], "\"banner\"") != NULL);
     assert(strstr(cap.texts[1], "\"apps\"") != NULL);
     assert(strstr(cap.texts[1], "\"top_offset_ratio\"") != NULL);
 
-    assert(strcmp(cap.senders[2], "imbridge") == 0);
+    assert(strcmp(cap.senders[2], "imbridge@air") == 0);
     assert(strcmp(cap.texts[2], "收到！") == 0);
 
-    assert(strcmp(cap.senders[3], "imbridge") == 0);
+    assert(strcmp(cap.senders[3], "imbridge@air") == 0);
     assert(strstr(cap.texts[3], "配置无效") != NULL);
     assert(strstr(cap.texts[3], "\"top_offset_ratio\"") != NULL);
     assert(strstr(cap.texts[3], "收到！") == NULL);
@@ -497,6 +523,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     pthread_mutex_destroy(&cap.mu);
     unsetenv("IMBRIDGE_APPS_DIR");
     unlink(plist_path);
+    unlink(example_json_path);
     rmdir(tmpdir);
     remove_mock_app(appsdir, "MobileSlideShow.app");
     remove_mock_app(appsdir, "MobileSMS.app");
@@ -520,7 +547,7 @@ static void test_tcp_line_delivery(void) {
     int port = ntohs(addr.sin_port);
 
     char payload[256];
-    int plen = mb_build_inject_payload("imbridge", "hello", payload, sizeof(payload));
+    int plen = mb_build_inject_payload("imbridge@air", "hello", payload, sizeof(payload));
     assert(plen > 0);
     assert(mb_send_tcp_line("127.0.0.1", port, payload, (size_t)plen, 500) == 0);
 

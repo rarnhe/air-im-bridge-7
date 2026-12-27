@@ -116,13 +116,13 @@ static void test_sequential_queue(void) {
     assert(imb_banner_queue_init(&q) == true);
 
     const char *seq[3] = {"alpha", "beta", "gamma"};
-    int added = imb_banner_queue_enqueue_sequence(&q, "imbridge", seq, 3, 1200.0);
+    int added = imb_banner_queue_enqueue_sequence(&q, "imbridge@air", seq, 3, 1200.0);
     assert(added == 3);
     assert(imb_banner_queue_pending_count(&q) == 3);
 
     imb_banner_item_t item;
     assert(imb_banner_queue_on_ready_to_present(&q, 1000, &item) == true);
-    assert(strcmp(item.title, "imbridge") == 0);
+    assert(strcmp(item.title, "imbridge@air") == 0);
     assert(strcmp(item.message, "alpha") == 0);
     assert(q.is_presenting == true);
     assert(imb_banner_queue_pending_count(&q) == 2);
@@ -352,6 +352,29 @@ static void test_two_layer_banner_defaults_and_apps_inheritance(void) {
     assert(approx_eq(resolved_mail.font_size, 18.0));
 }
 
+static void test_imessage_alert_suppression(void) {
+    /* Positive cases: Chinese & English iMessage / FaceTime / Apple ID password/code/verify/sign-in/activation alerts */
+    assert(imb_should_suppress_imessage_alert("输入 iMessage 密码", "请输入“user@icloud.com”的密码") == true);
+    assert(imb_should_suppress_imessage_alert("iMessage", "请输入您的 Apple ID 密码以登录") == true);
+    assert(imb_should_suppress_imessage_alert("需要 Apple ID 代码", "输入发送给您其他设备的验证码") == true);
+    assert(imb_should_suppress_imessage_alert("FaceTime 激活", "无法激活 FaceTime，请验证账户") == true);
+    assert(imb_should_suppress_imessage_alert("Sign In to iMessage", "Enter the password for your Apple ID.") == true);
+    assert(imb_should_suppress_imessage_alert("Apple ID Verification", "Enter verification code sent to your device.") == true);
+    assert(imb_should_suppress_imessage_alert("iMessage Activation", "Could not sign in. Please check your network.") == true);
+    assert(imb_should_suppress_imessage_alert("AppleID", "Please verify your account") == true);
+
+    /* Negative cases: must NEVER suppress unrelated system alerts */
+    assert(imb_should_suppress_imessage_alert("电池电量不足", "还剩 20% 电量") == false);
+    assert(imb_should_suppress_imessage_alert("Low Battery", "10% of battery remaining") == false);
+    assert(imb_should_suppress_imessage_alert("输入 Wi-Fi 密码", "请输入网络“Home”的密码") == false);
+    assert(imb_should_suppress_imessage_alert("Enter Password", "Enter the password for Wi-Fi network Corp") == false);
+    assert(imb_should_suppress_imessage_alert("软件更新", "iOS 7.1.2 已准备好安装") == false);
+    assert(imb_should_suppress_imessage_alert("iCloud 备份", "此 iPad 已有两周未备份") == false);
+    assert(imb_should_suppress_imessage_alert("Apple ID", "设置已更新") == false);
+    assert(imb_should_suppress_imessage_alert(NULL, NULL) == false);
+    assert(imb_should_suppress_imessage_alert("", "") == false);
+}
+
 int main(void) {
     test_ipad_portrait_and_landscape_layout();
     test_entrance_and_dismissal_transitions();
@@ -361,6 +384,7 @@ int main(void) {
     test_remap_top_frame_to_bottom();
     test_top_offset_ratio_and_centered_text_rect();
     test_two_layer_banner_defaults_and_apps_inheritance();
+    test_imessage_alert_suppression();
     printf("[PASS] test_banner_core: all assertions passed.\n");
     return 0;
 }

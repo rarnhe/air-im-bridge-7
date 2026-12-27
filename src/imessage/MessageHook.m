@@ -243,6 +243,9 @@ static BOOL (*orig_IMDAccount_isDisabled)(id, SEL) = NULL;
 static BOOL (*orig_IMDAccount_canSend)(id, SEL) = NULL;
 static long long (*orig_IMDAccount_registrationStatus)(id, SEL) = NULL;
 static long long (*orig_IMDAccount_loginStatus)(id, SEL) = NULL;
+static id (*orig_IMDAccount_registrationAlertInfo)(id, SEL) = NULL;
+static long long (*orig_IMDAccount_registrationError)(id, SEL) = NULL;
+static void (*orig_IMDAccount_setRegistrationStatus)(id, SEL, long long, long long, id) = NULL;
 
 static BOOL hook_IMDAccount_isConnected(id self, SEL _cmd) {
     BOOL orig = orig_IMDAccount_isConnected ? orig_IMDAccount_isConnected(self, _cmd) : NO;
@@ -284,6 +287,32 @@ static long long hook_IMDAccount_loginStatus(id self, SEL _cmd) {
     long long orig = orig_IMDAccount_loginStatus ? orig_IMDAccount_loginStatus(self, _cmd) : 0;
     if (!IsIMessageServiceObject(self)) return orig;
     return IsBridgeEnabledNow() ? IMB_LOGIN_STATUS_LOGGED_IN : orig;
+}
+
+static id hook_IMDAccount_registrationAlertInfo(id self, SEL _cmd) {
+    if (IsIMessageServiceObject(self) && IsBridgeEnabledNow()) {
+        return nil;
+    }
+    return orig_IMDAccount_registrationAlertInfo ? orig_IMDAccount_registrationAlertInfo(self, _cmd) : nil;
+}
+
+static long long hook_IMDAccount_registrationError(id self, SEL _cmd) {
+    if (IsIMessageServiceObject(self) && IsBridgeEnabledNow()) {
+        return 0;
+    }
+    return orig_IMDAccount_registrationError ? orig_IMDAccount_registrationError(self, _cmd) : 0;
+}
+
+static void hook_IMDAccount_setRegistrationStatus(id self, SEL _cmd, long long status, long long error, id alertInfo) {
+    if (IsIMessageServiceObject(self) && IsBridgeEnabledNow()) {
+        if (orig_IMDAccount_setRegistrationStatus) {
+            orig_IMDAccount_setRegistrationStatus(self, _cmd, IMB_REG_STATUS_REGISTERED, 0, nil);
+        }
+        return;
+    }
+    if (orig_IMDAccount_setRegistrationStatus) {
+        orig_IMDAccount_setRegistrationStatus(self, _cmd, status, error, alertInfo);
+    }
 }
 
 static BOOL gIsMobileSMS = NO;
@@ -2390,6 +2419,12 @@ static void IMBridgeIMInit(void) {
             InstallHookIfPresent(imdAccountCls, @selector(canSend), (IMP)hook_IMDAccount_canSend, (IMP *)&orig_IMDAccount_canSend);
             InstallHookIfPresent(imdAccountCls, @selector(registrationStatus), (IMP)hook_IMDAccount_registrationStatus, (IMP *)&orig_IMDAccount_registrationStatus);
             InstallHookIfPresent(imdAccountCls, @selector(loginStatus), (IMP)hook_IMDAccount_loginStatus, (IMP *)&orig_IMDAccount_loginStatus);
+            InstallHookIfPresent(imdAccountCls, NSSelectorFromString(@"registrationAlertInfo"),
+                                 (IMP)hook_IMDAccount_registrationAlertInfo, (IMP *)&orig_IMDAccount_registrationAlertInfo);
+            InstallHookIfPresent(imdAccountCls, NSSelectorFromString(@"registrationError"),
+                                 (IMP)hook_IMDAccount_registrationError, (IMP *)&orig_IMDAccount_registrationError);
+            InstallHookIfPresent(imdAccountCls, NSSelectorFromString(@"setRegistrationStatus:error:alertInfo:"),
+                                 (IMP)hook_IMDAccount_setRegistrationStatus, (IMP *)&orig_IMDAccount_setRegistrationStatus);
         }
 
         HookAllLoadedSessionSubclasses();

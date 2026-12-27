@@ -30,9 +30,10 @@ extern "C" {
 #define MB_STATE_FILENAME                  "state"
 #define MB_NOTIFY_PLIST_FILENAME           "notify.plist"
 #define MB_BANNER_PLIST_FILENAME           "banner.plist"
+#define MB_BANNER_EXAMPLE_JSON_FILE        "banner.json"
 #define MB_LOG_FILENAME                    "imbridged.log"
 
-#define MB_DEFAULT_BRIDGE_HANDLE           "imbridge"
+#define MB_DEFAULT_BRIDGE_HANDLE           "imbridge@air"
 #define MB_DEFAULT_SMS_APP_ID              "com.apple.MobileSMS"
 #define MB_DEFAULT_PHOTOS_APP_ID           "com.apple.mobileslideshow"
 #define MB_BANNER_MAX_APPS                 32
@@ -154,6 +155,7 @@ struct mb_daemon_ctx {
     char state_path[576];
     char notify_plist_path[576];
     char banner_plist_path[576];
+    char banner_example_json_path[576];
     char log_path[576];
 
     pthread_mutex_t mu;
@@ -194,7 +196,7 @@ void mb_release_pid_lock(int fd, const char *pid_path);
 int mb_read_state(const char *state_path);
 int mb_write_state(const char *state_path, int active);
 
-/* Unified imbridge recipient matching */
+/* Unified imbridge@air recipient matching */
 int mb_is_bridge_recipient(const char *recipient, char *out_normalized, size_t out_cap);
 
 /* /Applications reverse scanner & bundle identifier registry */
@@ -221,6 +223,7 @@ mb_banner_app_override_t *mb_banner_store_upsert(mb_banner_store_t *store, const
 int mb_banner_store_remove(mb_banner_store_t *store, const char *app_name);
 int mb_read_banner_plist(const char *plist_path, mb_banner_store_t *out_store);
 int mb_write_banner_plist(const char *plist_path, const mb_banner_store_t *store);
+int mb_write_banner_example_json(const char *path);
 int mb_format_banner_store_json(const mb_banner_store_t *store,
                                 char *out,
                                 size_t out_cap);

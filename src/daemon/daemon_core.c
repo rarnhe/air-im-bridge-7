@@ -2053,6 +2053,29 @@ int mb_write_banner_plist(const char *plist_path, const mb_banner_store_t *store
     return write_file_atomic(plist_path, xml, pos);
 }
 
+int mb_write_banner_example_json(const char *path) {
+    if (!path || path[0] == '\0') {
+        return -1;
+    }
+    static const char kExampleJson[] =
+        "{\n"
+        "  \"banner\": {\n"
+        "    \"top_offset_ratio\": 0.9,\n"
+        "    \"show_title\": false,\n"
+        "    \"font_size\": 15.0\n"
+        "  },\n"
+        "  \"apps\": {\n"
+        "    \"com.apple.MobileSMS\": {\n"
+        "      \"show_title\": true\n"
+        "    },\n"
+        "    \"com.apple.mobileslideshow\": {\n"
+        "      \"font_size\": 5\n"
+        "    }\n"
+        "  }\n"
+        "}\n";
+    return write_file_atomic(path, kExampleJson, sizeof(kExampleJson) - 1);
+}
+
 int mb_format_banner_store_json(const mb_banner_store_t *store,
                                 char *out,
                                 size_t out_cap) {
@@ -2907,6 +2930,7 @@ int mb_daemon_ctx_init(mb_daemon_ctx_t *ctx, const mb_daemon_config_t *cfg) {
         mb_build_path(ctx->state_path, sizeof(ctx->state_path), ctx->config.bridge_dir, MB_STATE_FILENAME) != 0 ||
         mb_build_path(ctx->notify_plist_path, sizeof(ctx->notify_plist_path), ctx->config.bridge_dir, MB_NOTIFY_PLIST_FILENAME) != 0 ||
         mb_build_path(ctx->banner_plist_path, sizeof(ctx->banner_plist_path), ctx->config.bridge_dir, MB_BANNER_PLIST_FILENAME) != 0 ||
+        mb_build_path(ctx->banner_example_json_path, sizeof(ctx->banner_example_json_path), ctx->config.bridge_dir, MB_BANNER_EXAMPLE_JSON_FILE) != 0 ||
         mb_build_path(ctx->log_path, sizeof(ctx->log_path), ctx->config.bridge_dir, MB_LOG_FILENAME) != 0) {
         return -1;
     }

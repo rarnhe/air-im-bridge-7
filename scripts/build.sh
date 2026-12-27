@@ -287,9 +287,29 @@ PLIST_EOF
 fi
 rm -rf /var/mobile/MessageBridge
 
+if [ ! -f /var/mobile/Library/IMBridge/banner.json ] || ! grep -q '"top_offset_ratio"' /var/mobile/Library/IMBridge/banner.json 2>/dev/null; then
+    cat > /var/mobile/Library/IMBridge/banner.json <<'JSON_EOF'
+{
+  "banner": {
+    "top_offset_ratio": 0.9,
+    "show_title": false,
+    "font_size": 15.0
+  },
+  "apps": {
+    "com.apple.MobileSMS": {
+      "show_title": true
+    },
+    "com.apple.mobileslideshow": {
+      "font_size": 5
+    }
+  }
+}
+JSON_EOF
+fi
+
 chown -R mobile:mobile /var/mobile/Library/IMBridge 2>/dev/null || true
 chmod 0755 /var/mobile/Library/IMBridge 2>/dev/null || true
-chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist 2>/dev/null || true
+chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.json 2>/dev/null || true
 chown root:wheel \
     /Library/LaunchDaemons/com.local.imbridged.plist \
     /usr/local/bin/imbridged \
