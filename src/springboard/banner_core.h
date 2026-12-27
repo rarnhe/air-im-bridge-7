@@ -10,6 +10,10 @@ extern "C" {
 #endif
 
 #define IMB_BANNER_DEFAULT_BOTTOM_MARGIN 24.0
+#define IMB_BANNER_DEFAULT_TOP_OFFSET 900.0
+#define IMB_BANNER_DEFAULT_FONT_NAME ""
+#define IMB_BANNER_DEFAULT_FONT_SIZE 15.0
+#define IMB_BANNER_DEFAULT_TITLE_FONT_SIZE 16.0
 #define IMB_BANNER_DEFAULT_SWIPE_THRESHOLD 20.0
 #define IMB_BANNER_DEFAULT_FLICK_VELOCITY 300.0
 #define IMB_BANNER_QUEUE_CAPACITY 32
@@ -30,6 +34,10 @@ typedef struct {
     double bottom_margin;
     double keyboard_height;
     double dismiss_swipe_threshold;
+    double top_offset;
+    char font_name[64];
+    double font_size;
+    double title_font_size;
 } imb_banner_config_t;
 
 typedef struct {
@@ -70,6 +78,9 @@ imb_rect_t imb_banner_compute_shown_frame(imb_size_t container_bounds_size,
                                           imb_size_t banner_size,
                                           const imb_banner_config_t *cfg);
 double imb_banner_compute_hidden_y(imb_size_t container_bounds_size);
+double imb_banner_compute_hidden_y_for_config(imb_size_t container_bounds_size,
+                                              double banner_height,
+                                              const imb_banner_config_t *cfg);
 void imb_banner_compute_transition(imb_size_t container_bounds_size,
                                    imb_size_t banner_size,
                                    const imb_banner_config_t *cfg,
@@ -79,6 +90,7 @@ void imb_banner_compute_transition(imb_size_t container_bounds_size,
 imb_rect_t imb_banner_remap_top_frame_to_bottom(imb_rect_t proposed,
                                                 imb_size_t container_size,
                                                 const imb_banner_config_t *cfg);
+bool imb_banner_next_icon_is_on(uint64_t *seq);
 
 /* Keyboard overlap calculation */
 double imb_banner_keyboard_overlap_height(imb_rect_t container_bounds,

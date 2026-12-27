@@ -214,9 +214,36 @@ ssh root@<iPad_IP> 'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH" && dpkg -i
    - 点击桌面图标进行无界面触发（应用立即退出，不弹出前景窗口）；
    - 桌面图标即时切换为**气泡爆炸、小人被弹飞**的激活态；
    - 激活本地 iMessage 账号状态（打开系统「信息」App 时跳过登录向导并允许发送）；
-   - 屏幕底端依次弹出三条通知横幅：`"hello"` → `"你"` → `"成功"`（默认间隔 1300 ms；支持横竖屏实时重排、向下滑动关闭，以及弹出键盘时自动上移避让）。
+   - 屏幕底端依次弹出三条通知横幅：`"hello"` → `"你"` → `"成功"`（默认间隔 1300 ms；通知图标按条严格交替显示点击前与点击后双态图标；支持横竖屏实时重排、向下滑动关闭，以及弹出键盘时自动上移避让）。
 3. **点击关闭还原**：再次点击桌面图标，桥接切回关闭状态，桌面图标立即恢复为初始样式。
 4. **`bot@local` / `imbridge` 本地消息桥接**：在激活状态下，于系统「信息」App 中向 `bot@local` 或 `imbridge` 发送任意文本，插件会将其转发至守护进程 `imbridged` 并在短时间内自动回注 `"收到: <原文>"` 作为下行消息。
+
+### 通知横幅自定义（顶部距离、字体/字号与交替图标）
+
+- **交替通知图标**：每条新弹出的通知会自动从 `IMBridge.app` 加载小尺寸圆角图标，按条严格在**点击前图标**（`Icon-Small-40@2x.png` 等）与**点击后图标**（`Icon-On-Small-40@2x.png` 等）之间交替显示；同一条通知内的多次重排不会重复翻转。
+- **编译期默认常量**（位于 `src/springboard/banner_core.h`）：
+  - `IMB_BANNER_DEFAULT_TOP_OFFSET`（默认 `900.0`）：横幅距屏幕顶端的距离。设为 `0.0` 时回到系统顶端原位置（从 `-bannerHeight` 滑入/滑出）；`> 0` 时向底端移动并自动夹紧至 `[0, 容器高度 - 横幅高度 - 键盘高度]`（从屏幕底端滑入/滑出）。
+  - `IMB_BANNER_DEFAULT_FONT_NAME`（默认 `""`）：自定义字体名称（空字符串表示系统默认字体，可设为 `HelveticaNeue`、`STHeitiSC-Medium`、`CourierNewPS-BoldMT` 等；若字体名不存在则自动回退系统字体）。
+  - `IMB_BANNER_DEFAULT_FONT_SIZE`（默认 `15.0`）：通知正文字号（`<= 0` 表示沿用系统默认）。
+  - `IMB_BANNER_DEFAULT_TITLE_FONT_SIZE`（默认 `16.0`）：通知标题字号（`<= 0` 表示沿用系统默认）。
+- **免重编译热配置（`/var/mobile/Library/IMBridge/banner.plist`）**：SpringBoard 每次展示或布局横幅前会检测该文件修改时间（`mtime`）并自动热重载，无需重新编译或 Respring，修改后下一次通知立即生效。示例：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>top_offset</key>
+	<real>900.0</real>
+	<key>font_name</key>
+	<string>HelveticaNeue</string>
+	<key>font_size</key>
+	<real>15.0</real>
+	<key>title_font_size</key>
+	<real>16.0</real>
+</dict>
+</plist>
+```
 
 ---
 
@@ -259,6 +286,7 @@ printf '{"sender":"bot@local","text":"hello from 8789"}\n' | nc 127.0.0.1 8789
 - 运行目录：`/var/mobile/Library/IMBridge/`（所有状态与日志文件均不使用隐藏点号）
   - 守护进程日志：`/var/mobile/Library/IMBridge/imbridged.log`
   - 持久化开关状态：`/var/mobile/Library/IMBridge/state`（`1` 表示激活，`0` 表示关闭）
+  - 横幅外观热配置（可选）：`/var/mobile/Library/IMBridge/banner.plist`
   - 最新通知载荷：`/var/mobile/Library/IMBridge/notify.plist`
   - 通知中心列表缓存：`/var/mobile/Library/IMBridge/bulletins.plist`
   - 单实例锁文件：`/var/mobile/Library/IMBridge/imbridged.pid`

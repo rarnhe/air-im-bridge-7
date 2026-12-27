@@ -14,6 +14,11 @@ static void test_ipad_portrait_and_landscape_layout(void) {
     imb_banner_config_init(&cfg);
     assert(approx_eq(cfg.bottom_margin, 24.0));
     assert(approx_eq(cfg.keyboard_height, 0.0));
+    assert(approx_eq(cfg.top_offset, IMB_BANNER_DEFAULT_TOP_OFFSET));
+    assert(approx_eq(cfg.font_size, IMB_BANNER_DEFAULT_FONT_SIZE));
+    assert(approx_eq(cfg.title_font_size, IMB_BANNER_DEFAULT_TITLE_FONT_SIZE));
+    assert(strcmp(cfg.font_name, IMB_BANNER_DEFAULT_FONT_NAME) == 0);
+    cfg.top_offset = -1.0;
 
     /* iPad Air Portrait: container bounds = 768 x 1024, banner = 768 x 66 */
     imb_size_t portrait = {768.0, 1024.0};
@@ -38,6 +43,7 @@ static void test_ipad_portrait_and_landscape_layout(void) {
 static void test_entrance_and_dismissal_transitions(void) {
     imb_banner_config_t cfg;
     imb_banner_config_init(&cfg);
+    cfg.top_offset = -1.0;
 
     imb_size_t portrait = {768.0, 1024.0};
     imb_size_t banner = {768.0, 66.0};
@@ -63,6 +69,7 @@ static void test_entrance_and_dismissal_transitions(void) {
 static void test_keyboard_avoidance(void) {
     imb_banner_config_t cfg;
     imb_banner_config_init(&cfg);
+    cfg.top_offset = -1.0;
 
     imb_rect_t container = {0.0, 0.0, 768.0, 1024.0};
     imb_rect_t kb_portrait = {0.0, 760.0, 768.0, 264.0}; /* 264pt keyboard at bottom */
@@ -148,6 +155,7 @@ static void test_sequential_queue_hello_ni_chenggong(void) {
 static void test_remap_top_frame_to_bottom(void) {
     imb_banner_config_t cfg;
     imb_banner_config_init(&cfg);
+    cfg.top_offset = -1.0;
 
     /* 1. iPad Air Portrait: 768 x 1024, banner 768 x 68 */
     imb_size_t portrait = {768.0, 1024.0};
@@ -207,6 +215,55 @@ static void test_remap_top_frame_to_bottom(void) {
     assert(approx_eq(imb_banner_remap_top_frame_to_bottom(remapped_kb_l, landscape, &cfg).y, 324.0));
 }
 
+static void test_top_offset_and_icon_alternation(void) {
+    imb_banner_config_t cfg;
+    imb_banner_config_init(&cfg);
+    imb_size_t portrait = {768.0, 1024.0};
+    imb_size_t landscape = {1024.0, 768.0};
+    imb_size_t banner = {768.0, 68.0};
+
+    /* Default top_offset = 900.0 */
+    assert(approx_eq(imb_banner_compute_shown_y(portrait, 68.0, &cfg), 900.0));
+    /* Landscape height 768 -> clamped to 768 - 68 = 700.0 */
+    assert(approx_eq(imb_banner_compute_shown_y(landscape, 68.0, &cfg), 700.0));
+    /* Keyboard 264 -> clamped to 1024 - 68 - 264 = 692.0 */
+    cfg.keyboard_height = 264.0;
+    assert(approx_eq(imb_banner_compute_shown_y(portrait, 68.0, &cfg), 692.0));
+    cfg.keyboard_height = 0.0;
+
+    /* top_offset = 0.0 preserves top edge (y=0) and top hidden state (-h) */
+    cfg.top_offset = 0.0;
+    assert(approx_eq(imb_banner_compute_shown_y(portrait, 68.0, &cfg), 0.0));
+    double s_y = 0.0, e_y = 0.0;
+    imb_banner_compute_transition(portrait, banner, &cfg, true, &s_y, &e_y);
+    assert(approx_eq(s_y, -68.0) && approx_eq(e_y, 0.0));
+    imb_rect_t top_hidden = {0.0, -68.0, 768.0, 68.0};
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(top_hidden, portrait, &cfg).y, -68.0));
+
+    /* Mid-screen top_offset = 400.0 slides from bottom (1024) and handles relative hidden 400-68 */
+    cfg.top_offset = 400.0;
+    assert(approx_eq(imb_banner_compute_shown_y(portrait, 68.0, &cfg), 400.0));
+    imb_rect_t top_shown = {0.0, 0.0, 768.0, 68.0};
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(top_shown, portrait, &cfg).y, 400.0));
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(top_hidden, portrait, &cfg).y, 1024.0));
+    imb_rect_t mid_rel_hidden = {0.0, 400.0 - 68.0, 768.0, 68.0};
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(mid_rel_hidden, portrait, &cfg).y, 1024.0));
+    imb_rect_t mid_shown = {0.0, 400.0, 768.0, 68.0};
+    assert(approx_eq(imb_banner_remap_top_frame_to_bottom(mid_shown, portrait, &cfg).y, 400.0));
+
+    /* Very large top_offset clamps to container_height - h */
+    cfg.top_offset = 2000.0;
+    assert(approx_eq(imb_banner_compute_shown_y(portrait, 68.0, &cfg), 956.0));
+
+    /* Strict alternating icon state machine */
+    uint64_t seq = 0;
+    assert(imb_banner_next_icon_is_on(&seq) == false);
+    assert(imb_banner_next_icon_is_on(&seq) == true);
+    assert(imb_banner_next_icon_is_on(&seq) == false);
+    assert(imb_banner_next_icon_is_on(&seq) == true);
+    assert(seq == 4);
+}
+
 int main(void) {
     test_ipad_portrait_and_landscape_layout();
     test_entrance_and_dismissal_transitions();
@@ -214,6 +271,7 @@ int main(void) {
     test_swipe_down_gesture_threshold();
     test_sequential_queue_hello_ni_chenggong();
     test_remap_top_frame_to_bottom();
+    test_top_offset_and_icon_alternation();
     printf("[PASS] test_banner_core: all assertions passed.\n");
     return 0;
 }

@@ -10,6 +10,10 @@ void imb_banner_config_init(imb_banner_config_t *cfg) {
     cfg->bottom_margin = IMB_BANNER_DEFAULT_BOTTOM_MARGIN;
     cfg->keyboard_height = 0.0;
     cfg->dismiss_swipe_threshold = IMB_BANNER_DEFAULT_SWIPE_THRESHOLD;
+    cfg->top_offset = IMB_BANNER_DEFAULT_TOP_OFFSET;
+    snprintf(cfg->font_name, sizeof(cfg->font_name), "%s", IMB_BANNER_DEFAULT_FONT_NAME);
+    cfg->font_size = IMB_BANNER_DEFAULT_FONT_SIZE;
+    cfg->title_font_size = IMB_BANNER_DEFAULT_TITLE_FONT_SIZE;
 }
 
 double imb_banner_effective_margin(const imb_banner_config_t *cfg) {
@@ -24,8 +28,23 @@ double imb_banner_effective_margin(const imb_banner_config_t *cfg) {
 double imb_banner_compute_shown_y(imb_size_t container_bounds_size,
                                     double banner_height,
                                     const imb_banner_config_t *cfg) {
-    double effective_margin = imb_banner_effective_margin(cfg);
     double h = (banner_height > 0.0) ? banner_height : 0.0;
+    if (cfg && cfg->top_offset >= 0.0) {
+        double kb = (cfg->keyboard_height > 0.0) ? cfg->keyboard_height : 0.0;
+        double max_y = container_bounds_size.height - h - kb;
+        if (max_y < 0.0) {
+            max_y = 0.0;
+        }
+        double y = cfg->top_offset;
+        if (y < 0.0) {
+            y = 0.0;
+        }
+        if (y > max_y) {
+            y = max_y;
+        }
+        return y;
+    }
+    double effective_margin = imb_banner_effective_margin(cfg);
     double y = container_bounds_size.height - h - effective_margin;
     if (y < 0.0) {
         y = 0.0;
@@ -33,12 +52,22 @@ double imb_banner_compute_shown_y(imb_size_t container_bounds_size,
     return y;
 }
 
+double imb_banner_compute_hidden_y_for_config(imb_size_t container_bounds_size,
+                                              double banner_height,
+                                              const imb_banner_config_t *cfg) {
+    if (cfg && cfg->top_offset == 0.0) {
+        double h = (banner_height > 0.0) ? banner_height : 0.0;
+        return -h;
+    }
+    return imb_banner_compute_hidden_y(container_bounds_size);
+}
+
 double imb_banner_target_y_for_phase(imb_banner_phase_t phase,
                                      imb_size_t container_bounds_size,
                                      double banner_height,
                                      const imb_banner_config_t *cfg) {
     if (phase == IMB_BANNER_PHASE_DISMISSING || phase == IMB_BANNER_PHASE_IDLE) {
-        return imb_banner_compute_hidden_y(container_bounds_size);
+        return imb_banner_compute_hidden_y_for_config(container_bounds_size, banner_height, cfg);
     }
     return imb_banner_compute_shown_y(container_bounds_size, banner_height, cfg);
 }
@@ -69,7 +98,7 @@ void imb_banner_compute_transition(imb_size_t container_bounds_size,
                                    bool presenting,
                                    double *out_start_y,
                                    double *out_end_y) {
-    double hidden_y = imb_banner_compute_hidden_y(container_bounds_size);
+    double hidden_y = imb_banner_compute_hidden_y_for_config(container_bounds_size, banner_size.height, cfg);
     double shown_y = imb_banner_compute_shown_y(container_bounds_size, banner_size.height, cfg);
     if (presenting) {
         if (out_start_y) *out_start_y = hidden_y;
@@ -87,15 +116,31 @@ imb_rect_t imb_banner_remap_top_frame_to_bottom(imb_rect_t proposed,
     if (container_size.height <= 0.0 || proposed.height <= 0.0) {
         return out;
     }
+    if (cfg && cfg->top_offset == 0.0) {
+        return out;
+    }
     double shown_y = imb_banner_compute_shown_y(container_size, proposed.height, cfg);
+    double hidden_y = imb_banner_compute_hidden_y_for_config(container_size, proposed.height, cfg);
     if (proposed.y < 0.0) {
-        out.y = imb_banner_compute_hidden_y(container_size);
-    } else if (proposed.y < container_size.height * 0.5) {
+        out.y = hidden_y;
+    } else if (proposed.y <= 20.0) {
         out.y = shown_y;
     } else if (proposed.y < shown_y - proposed.height * 0.5) {
-        out.y = imb_banner_compute_hidden_y(container_size);
+        if (proposed.y < container_size.height * 0.5 && shown_y >= container_size.height * 0.5) {
+            out.y = shown_y;
+        } else {
+            out.y = hidden_y;
+        }
     }
     return out;
+}
+
+bool imb_banner_next_icon_is_on(uint64_t *seq) {
+    if (!seq) {
+        return false;
+    }
+    uint64_t idx = (*seq)++;
+    return (idx % 2ULL) == 1ULL;
 }
 
 double imb_banner_keyboard_overlap_height(imb_rect_t container_bounds,

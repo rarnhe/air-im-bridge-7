@@ -282,10 +282,20 @@ static BOOL gIsMobileSMS = NO;
 
 /* ==================== Stage 1A: Reachability, Accounts & Send Enablement ==================== */
 
+static BOOL (*orig_IMAccount_isUsableForSending)(id, SEL) = NULL;
+static BOOL hook_IMAccount_isUsableForSending(id self, SEL _cmd) {
+    BOOL orig = orig_IMAccount_isUsableForSending ? orig_IMAccount_isUsableForSending(self, _cmd) : NO;
+    if (!IsIMessageServiceObject(self)) return orig;
+    return IsBridgeEnabledNow() ? YES : orig;
+}
+
 static BOOL (*orig_IMServiceImpl_isEnabled)(id, SEL) = NULL;
 static BOOL (*orig_IMServiceImpl_ckIsMadridEnabled)(id, SEL) = NULL;
+static BOOL (*orig_IMServiceImpl_ckIsIMessage)(id, SEL) = NULL;
+static BOOL (*orig_IMServiceImpl_ckIsSMS)(id, SEL) = NULL;
+static BOOL (*orig_IMServiceImpl_ckDisplayColor)(id, SEL) = NULL;
 static BOOL (*orig_IMServiceImpl_canSendToRecipients)(id, SEL, id, id, BOOL) = NULL;
-static BOOL (*orig_IMServiceImpl_canSendParts)(id, SEL, id, id, id, id *) = NULL;
+static BOOL (*orig_IMServiceImpl_canSendParts)(id, SEL, id, id, id, id __autoreleasing *) = NULL;
 
 static BOOL hook_IMServiceImpl_isEnabled(id self, SEL _cmd) {
     BOOL orig = orig_IMServiceImpl_isEnabled ? orig_IMServiceImpl_isEnabled(self, _cmd) : NO;
@@ -299,6 +309,24 @@ static BOOL hook_IMServiceImpl_ckIsMadridEnabled(id self, SEL _cmd) {
     return IsBridgeEnabledNow() ? YES : orig;
 }
 
+static BOOL hook_IMServiceImpl_ckIsIMessage(id self, SEL _cmd) {
+    BOOL orig = orig_IMServiceImpl_ckIsIMessage ? orig_IMServiceImpl_ckIsIMessage(self, _cmd) : NO;
+    if (!IsIMessageServiceObject(self)) return orig;
+    return IsBridgeEnabledNow() ? YES : orig;
+}
+
+static BOOL hook_IMServiceImpl_ckIsSMS(id self, SEL _cmd) {
+    BOOL orig = orig_IMServiceImpl_ckIsSMS ? orig_IMServiceImpl_ckIsSMS(self, _cmd) : NO;
+    if (!IsIMessageServiceObject(self)) return orig;
+    return IsBridgeEnabledNow() ? NO : orig;
+}
+
+static BOOL hook_IMServiceImpl_ckDisplayColor(id self, SEL _cmd) {
+    BOOL orig = orig_IMServiceImpl_ckDisplayColor ? orig_IMServiceImpl_ckDisplayColor(self, _cmd) : NO;
+    if (!IsIMessageServiceObject(self)) return orig;
+    return IsBridgeEnabledNow() ? YES : orig;
+}
+
 static BOOL hook_IMServiceImpl_canSendToRecipients(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
     BOOL orig = orig_IMServiceImpl_canSendToRecipients
         ? orig_IMServiceImpl_canSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
@@ -306,7 +334,7 @@ static BOOL hook_IMServiceImpl_canSendToRecipients(id self, SEL _cmd, id recipie
     return IsBridgeEnabledNow() ? YES : orig;
 }
 
-static BOOL hook_IMServiceImpl_canSendParts(id self, SEL _cmd, id parts, id subject, id conv, id *err) {
+static BOOL hook_IMServiceImpl_canSendParts(id self, SEL _cmd, id parts, id subject, id conv, id __autoreleasing *err) {
     if (IsIMessageServiceObject(self) && IsBridgeEnabledNow()) {
         if (err) *err = nil;
         return YES;
@@ -317,7 +345,7 @@ static BOOL hook_IMServiceImpl_canSendParts(id self, SEL _cmd, id parts, id subj
 
 static BOOL (*orig_CKMadridService_ckIsMadridEnabled)(id, SEL) = NULL;
 static BOOL (*orig_CKMadridService_canSendToRecipients)(id, SEL, id, id, BOOL) = NULL;
-static BOOL (*orig_CKMadridService_canSendParts)(id, SEL, id, id, id, id *) = NULL;
+static BOOL (*orig_CKMadridService_canSendParts)(id, SEL, id, id, id, id __autoreleasing *) = NULL;
 
 static BOOL hook_CKMadridService_ckIsMadridEnabled(id self, SEL _cmd) {
     if (IsBridgeEnabledNow()) return YES;
@@ -330,7 +358,7 @@ static BOOL hook_CKMadridService_canSendToRecipients(id self, SEL _cmd, id recip
         ? orig_CKMadridService_canSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
 }
 
-static BOOL hook_CKMadridService_canSendParts(id self, SEL _cmd, id parts, id subject, id conv, id *err) {
+static BOOL hook_CKMadridService_canSendParts(id self, SEL _cmd, id parts, id subject, id conv, id __autoreleasing *err) {
     if (IsBridgeEnabledNow()) {
         if (err) *err = nil;
         return YES;
@@ -342,6 +370,15 @@ static BOOL hook_CKMadridService_canSendParts(id self, SEL _cmd, id parts, id su
 static BOOL (*orig_IMAccountController_canSendMessage)(id, SEL) = NULL;
 static id (*orig_IMAccountController_activeIMessageAccount)(id, SEL) = NULL;
 static id (*orig_IMAccountController_bestAccountForService)(id, SEL, id) = NULL;
+static id (*orig_IMAccountController_bestOperationalAccountForService)(id, SEL, id) = NULL;
+static id (*orig_IMAccountController_bestActiveAccountForService)(id, SEL, id) = NULL;
+static id (*orig_IMAccountController_bestConnectedAccountForService)(id, SEL, id) = NULL;
+static id (*orig_IMAccountController_bestOpAccountForSending)(id, SEL, id) = NULL;
+static id (*orig_IMAccountController_activeAccountsForService)(id, SEL, id) = NULL;
+static id (*orig_IMAccountController_operationalAccountsForService)(id, SEL, id) = NULL;
+static id (*orig_IMAccountController_connectedAccountsForService)(id, SEL, id) = NULL;
+static BOOL (*orig_IMAccountController_accountActive)(id, SEL, id) = NULL;
+static BOOL (*orig_IMAccountController_accountConnected)(id, SEL, id) = NULL;
 
 static id FindFallbackIMessageAccountInController(id controller, id service) {
     if (!controller) return nil;
@@ -364,6 +401,18 @@ static id FindFallbackIMessageAccountInController(id controller, id service) {
     return nil;
 }
 
+static NSArray *FindFallbackIMessageAccountsArrayInController(id controller, id service) {
+    if (!controller) return nil;
+    if (service && [controller respondsToSelector:@selector(accountsForService:)]) {
+        NSArray *svcAccounts = [controller accountsForService:service];
+        if ([svcAccounts isKindOfClass:[NSArray class]] && svcAccounts.count > 0) {
+            return svcAccounts;
+        }
+    }
+    id single = FindFallbackIMessageAccountInController(controller, service);
+    return single ? @[single] : nil;
+}
+
 static BOOL hook_IMAccountController_canSendMessage(id self, SEL _cmd) {
     if (IsBridgeEnabledNow()) return YES;
     return orig_IMAccountController_canSendMessage ? orig_IMAccountController_canSendMessage(self, _cmd) : NO;
@@ -379,6 +428,76 @@ static id hook_IMAccountController_bestAccountForService(id self, SEL _cmd, id s
     id orig = orig_IMAccountController_bestAccountForService ? orig_IMAccountController_bestAccountForService(self, _cmd, service) : nil;
     if (orig || !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) return orig;
     return FindFallbackIMessageAccountInController(self, service);
+}
+
+static id hook_IMAccountController_bestOperationalAccountForService(id self, SEL _cmd, id service) {
+    id orig = orig_IMAccountController_bestOperationalAccountForService
+        ? orig_IMAccountController_bestOperationalAccountForService(self, _cmd, service) : nil;
+    if (orig || !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) return orig;
+    return FindFallbackIMessageAccountInController(self, service);
+}
+
+static id hook_IMAccountController_bestActiveAccountForService(id self, SEL _cmd, id service) {
+    id orig = orig_IMAccountController_bestActiveAccountForService
+        ? orig_IMAccountController_bestActiveAccountForService(self, _cmd, service) : nil;
+    if (orig || !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) return orig;
+    return FindFallbackIMessageAccountInController(self, service);
+}
+
+static id hook_IMAccountController_bestConnectedAccountForService(id self, SEL _cmd, id service) {
+    id orig = orig_IMAccountController_bestConnectedAccountForService
+        ? orig_IMAccountController_bestConnectedAccountForService(self, _cmd, service) : nil;
+    if (orig || !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) return orig;
+    return FindFallbackIMessageAccountInController(self, service);
+}
+
+static id hook_IMAccountController_bestOpAccountForSending(id self, SEL _cmd, id service) {
+    id orig = orig_IMAccountController_bestOpAccountForSending
+        ? orig_IMAccountController_bestOpAccountForSending(self, _cmd, service) : nil;
+    if (orig || !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) return orig;
+    return FindFallbackIMessageAccountInController(self, service);
+}
+
+static id hook_IMAccountController_activeAccountsForService(id self, SEL _cmd, id service) {
+    id orig = orig_IMAccountController_activeAccountsForService
+        ? orig_IMAccountController_activeAccountsForService(self, _cmd, service) : nil;
+    if (([orig isKindOfClass:[NSArray class]] && [(NSArray *)orig count] > 0) ||
+        !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) {
+        return orig;
+    }
+    return FindFallbackIMessageAccountsArrayInController(self, service) ?: orig;
+}
+
+static id hook_IMAccountController_operationalAccountsForService(id self, SEL _cmd, id service) {
+    id orig = orig_IMAccountController_operationalAccountsForService
+        ? orig_IMAccountController_operationalAccountsForService(self, _cmd, service) : nil;
+    if (([orig isKindOfClass:[NSArray class]] && [(NSArray *)orig count] > 0) ||
+        !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) {
+        return orig;
+    }
+    return FindFallbackIMessageAccountsArrayInController(self, service) ?: orig;
+}
+
+static id hook_IMAccountController_connectedAccountsForService(id self, SEL _cmd, id service) {
+    id orig = orig_IMAccountController_connectedAccountsForService
+        ? orig_IMAccountController_connectedAccountsForService(self, _cmd, service) : nil;
+    if (([orig isKindOfClass:[NSArray class]] && [(NSArray *)orig count] > 0) ||
+        !IsBridgeEnabledNow() || !IsIMessageServiceObject(service)) {
+        return orig;
+    }
+    return FindFallbackIMessageAccountsArrayInController(self, service) ?: orig;
+}
+
+static BOOL hook_IMAccountController_accountActive(id self, SEL _cmd, id account) {
+    if (IsBridgeEnabledNow() && account && IsIMessageServiceObject(account)) return YES;
+    return orig_IMAccountController_accountActive
+        ? orig_IMAccountController_accountActive(self, _cmd, account) : NO;
+}
+
+static BOOL hook_IMAccountController_accountConnected(id self, SEL _cmd, id account) {
+    if (IsBridgeEnabledNow() && account && IsIMessageServiceObject(account)) return YES;
+    return orig_IMAccountController_accountConnected
+        ? orig_IMAccountController_accountConnected(self, _cmd, account) : NO;
 }
 
 static BOOL (*orig_IDSIDQuery_refreshDestinations)(id, SEL, id, id, id, id, id) = NULL;
@@ -410,10 +529,10 @@ static BOOL HandleIDSPluralStatusQuery(id destinations, id service, id queue, id
         }
     }
     if (completionBlock) {
-        void (^cb)(NSDictionary *) = completionBlock;
+        void (^cb)(NSDictionary *) = [completionBlock copy];
         dispatch_queue_t q = queue ? (dispatch_queue_t)queue : dispatch_get_main_queue();
         dispatch_async(q, ^{
-            cb(statusDict);
+            if (cb) cb(statusDict);
         });
     }
     return YES;
@@ -425,10 +544,10 @@ static BOOL HandleIDSSingularStatusQuery(id destination, id service, id queue, i
         return NO;
     }
     if (completionBlock) {
-        void (^cb)(long long) = completionBlock;
+        void (^cb)(long long) = [completionBlock copy];
         dispatch_queue_t q = queue ? (dispatch_queue_t)queue : dispatch_get_main_queue();
         dispatch_async(q, ^{
-            cb((long long)IMB_IDS_STATUS_VALID);
+            if (cb) cb((long long)IMB_IDS_STATUS_VALID);
         });
     }
     return YES;
@@ -500,14 +619,58 @@ static long long hook_IMIDStatus_statusForIDOnService(id self, SEL _cmd, id iden
 }
 
 static BOOL (*orig_CKConversation_canSendToRecipients)(id, SEL, id, id, BOOL) = NULL;
+static BOOL (*orig_CKConversation_canSendToRecipientsUnable)(id, SEL, id, id, BOOL) = NULL;
+static BOOL (*orig_CKConversation_iMsgCanSendToRecipients)(id, SEL, id, id, BOOL) = NULL;
 static BOOL (*orig_CKConversation_canSendToRecipientsMadrid)(id, SEL, id, id, BOOL, BOOL) = NULL;
-static BOOL (*orig_CKConversation_canSendWithError)(id, SEL, id *) = NULL;
+static BOOL (*orig_CKConversation_canSendWithError)(id, SEL, signed char *) = NULL;
+static BOOL (*orig_CKConversation_canSendComposition)(id, SEL, id, id __autoreleasing *) = NULL;
+static BOOL (*orig_CKConversation_canSendParts)(id, SEL, id, id, id __autoreleasing *) = NULL;
+static BOOL (*orig_CKConversation_canSendPartsOnSvc)(id, SEL, id, id, id, id __autoreleasing *) = NULL;
+static id (*orig_CKConversation_preferredSvcWithCanSend)(id, SEL, signed char *, signed char *) = NULL;
+static id (*orig_CKConversation_preferredSvcCheckWithServer)(id, SEL, BOOL, signed char *, signed char *) = NULL;
+static BOOL (*orig_CKConversation_chatHasValidAccount)(id, SEL, id, id) = NULL;
+static BOOL (*orig_CKConversation_accountIsOperational)(id, SEL, id, id) = NULL;
+static BOOL (*orig_CKConversation_outgoingBubbleColor)(id, SEL) = NULL;
+static BOOL (*orig_CKConversation_buttonColor)(id, SEL) = NULL;
 static BOOL (*orig_CKConversation_isMadrid)(id, SEL) = NULL;
+
+static id ResolveIMessageServiceFallback(void) {
+    Class svcCls = objc_getClass("IMServiceImpl");
+    if (!svcCls) return nil;
+    SEL iMsgSel = NSSelectorFromString(@"iMessageService");
+    if ([svcCls respondsToSelector:iMsgSel]) {
+        id svc = ((id (*)(id, SEL))[svcCls methodForSelector:iMsgSel])(svcCls, iMsgSel);
+        if (svc) return svc;
+    }
+    SEL byIntSel = NSSelectorFromString(@"serviceWithInternalName:");
+    if ([svcCls respondsToSelector:byIntSel]) {
+        id svc = ((id (*)(id, SEL, id))[svcCls methodForSelector:byIntSel])(svcCls, byIntSel, @"Madrid");
+        if (svc) return svc;
+    }
+    SEL byNameSel = NSSelectorFromString(@"serviceWithName:");
+    if ([svcCls respondsToSelector:byNameSel]) {
+        id svc = ((id (*)(id, SEL, id))[svcCls methodForSelector:byNameSel])(svcCls, byNameSel, @"iMessage");
+        if (svc) return svc;
+    }
+    return nil;
+}
 
 static BOOL hook_CKConversation_canSendToRecipients(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
     if (IsBridgeEnabledNow()) return YES;
     return orig_CKConversation_canSendToRecipients
         ? orig_CKConversation_canSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
+}
+
+static BOOL hook_CKConversation_canSendToRecipientsUnable(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKConversation_canSendToRecipientsUnable
+        ? orig_CKConversation_canSendToRecipientsUnable(self, _cmd, recipients, attachments, alert) : NO;
+}
+
+static BOOL hook_CKConversation_iMsgCanSendToRecipients(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKConversation_iMsgCanSendToRecipients
+        ? orig_CKConversation_iMsgCanSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
 }
 
 static BOOL hook_CKConversation_canSendToRecipientsMadrid(id self, SEL _cmd, id recipients, id attachments, BOOL alert, BOOL isMadrid) {
@@ -516,12 +679,89 @@ static BOOL hook_CKConversation_canSendToRecipientsMadrid(id self, SEL _cmd, id 
         ? orig_CKConversation_canSendToRecipientsMadrid(self, _cmd, recipients, attachments, alert, isMadrid) : NO;
 }
 
-static BOOL hook_CKConversation_canSendWithError(id self, SEL _cmd, id *error) {
+static BOOL hook_CKConversation_canSendWithError(id self, SEL _cmd, signed char *error) {
+    if (IsBridgeEnabledNow()) {
+        if (error) *error = 0;
+        return YES;
+    }
+    return orig_CKConversation_canSendWithError ? orig_CKConversation_canSendWithError(self, _cmd, error) : NO;
+}
+
+static BOOL hook_CKConversation_canSendComposition(id self, SEL _cmd, id comp, id __autoreleasing *error) {
     if (IsBridgeEnabledNow()) {
         if (error) *error = nil;
         return YES;
     }
-    return orig_CKConversation_canSendWithError ? orig_CKConversation_canSendWithError(self, _cmd, error) : NO;
+    return orig_CKConversation_canSendComposition
+        ? orig_CKConversation_canSendComposition(self, _cmd, comp, error) : NO;
+}
+
+static BOOL hook_CKConversation_canSendParts(id self, SEL _cmd, id parts, id subject, id __autoreleasing *error) {
+    if (IsBridgeEnabledNow()) {
+        if (error) *error = nil;
+        return YES;
+    }
+    return orig_CKConversation_canSendParts
+        ? orig_CKConversation_canSendParts(self, _cmd, parts, subject, error) : NO;
+}
+
+static BOOL hook_CKConversation_canSendPartsOnSvc(id self, SEL _cmd, id parts, id subject, id service, id __autoreleasing *error) {
+    if (IsBridgeEnabledNow() && IsIMessageServiceObject(service)) {
+        if (error) *error = nil;
+        return YES;
+    }
+    return orig_CKConversation_canSendPartsOnSvc
+        ? orig_CKConversation_canSendPartsOnSvc(self, _cmd, parts, subject, service, error) : NO;
+}
+
+static id hook_CKConversation_preferredSvcWithCanSend(id self, SEL _cmd, signed char *canSend, signed char *error) {
+    id orig = orig_CKConversation_preferredSvcWithCanSend
+        ? orig_CKConversation_preferredSvcWithCanSend(self, _cmd, canSend, error) : nil;
+    if (IsBridgeEnabledNow()) {
+        if (canSend) *canSend = 1;
+        if (error) *error = 0;
+        if (!orig) {
+            orig = ResolveIMessageServiceFallback();
+        }
+    }
+    return orig;
+}
+
+static id hook_CKConversation_preferredSvcCheckWithServer(id self, SEL _cmd, BOOL checkServer, signed char *canSend, signed char *error) {
+    id orig = orig_CKConversation_preferredSvcCheckWithServer
+        ? orig_CKConversation_preferredSvcCheckWithServer(self, _cmd, checkServer, canSend, error) : nil;
+    if (IsBridgeEnabledNow()) {
+        if (canSend) *canSend = 1;
+        if (error) *error = 0;
+        if (!orig) {
+            orig = ResolveIMessageServiceFallback();
+        }
+    }
+    return orig;
+}
+
+static BOOL hook_CKConversation_chatHasValidAccount(id self, SEL _cmd, id chat, id service) {
+    if (IsBridgeEnabledNow() && IsIMessageServiceObject(service)) return YES;
+    return orig_CKConversation_chatHasValidAccount
+        ? orig_CKConversation_chatHasValidAccount(self, _cmd, chat, service) : NO;
+}
+
+static BOOL hook_CKConversation_accountIsOperational(id self, SEL _cmd, id account, id service) {
+    if (IsBridgeEnabledNow() && IsIMessageServiceObject(service)) return YES;
+    return orig_CKConversation_accountIsOperational
+        ? orig_CKConversation_accountIsOperational(self, _cmd, account, service) : NO;
+}
+
+static BOOL hook_CKConversation_outgoingBubbleColor(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKConversation_outgoingBubbleColor
+        ? orig_CKConversation_outgoingBubbleColor(self, _cmd) : NO;
+}
+
+static BOOL hook_CKConversation_buttonColor(id self, SEL _cmd) {
+    if (IsBridgeEnabledNow()) return YES;
+    return orig_CKConversation_buttonColor
+        ? orig_CKConversation_buttonColor(self, _cmd) : NO;
 }
 
 static BOOL hook_CKConversation_isMadrid(id self, SEL _cmd) {
@@ -1007,12 +1247,18 @@ static BOOL HasRealLoggedInIMessageAccount(void) {
     }
     for (id acct in accounts) {
         if (!IsIMessageServiceObject(acct)) continue;
+        SEL loginSel = @selector(loginStatus);
+        SEL regSel = @selector(registrationStatus);
         long long rawLogin = orig_IMDAccount_loginStatus
-            ? orig_IMDAccount_loginStatus(acct, @selector(loginStatus))
-            : ([acct respondsToSelector:@selector(loginStatus)] ? (long long)[acct performSelector:@selector(loginStatus)] : 0);
+            ? orig_IMDAccount_loginStatus(acct, loginSel)
+            : ([acct respondsToSelector:loginSel]
+               ? (long long)((unsigned int (*)(id, SEL))[acct methodForSelector:loginSel])(acct, loginSel)
+               : 0);
         long long rawReg = orig_IMDAccount_registrationStatus
-            ? orig_IMDAccount_registrationStatus(acct, @selector(registrationStatus))
-            : ([acct respondsToSelector:@selector(registrationStatus)] ? (long long)[acct performSelector:@selector(registrationStatus)] : 0);
+            ? orig_IMDAccount_registrationStatus(acct, regSel)
+            : ([acct respondsToSelector:regSel]
+               ? (long long)((int (*)(id, SEL))[acct methodForSelector:regSel])(acct, regSel)
+               : 0);
         if (rawLogin == IMB_LOGIN_STATUS_LOGGED_IN && rawReg == IMB_REG_STATUS_REGISTERED) {
             return YES;
         }
@@ -1409,6 +1655,7 @@ static void IMBridgeIMInit(void) {
         InstallHookIfPresent(imAccountCls, @selector(loginStatus), (IMP)hook_IMAccount_loginStatus, (IMP *)&orig_IMAccount_loginStatus);
         InstallHookIfPresent(imAccountCls, @selector(hasCapability:), (IMP)hook_IMAccount_hasCapability, (IMP *)&orig_IMAccount_hasCapability);
         InstallHookIfPresent(imAccountCls, @selector(canSendMessages), (IMP)hook_IMAccount_canSendMessages, (IMP *)&orig_IMAccount_canSendMessages);
+        InstallHookIfPresent(imAccountCls, NSSelectorFromString(@"_isUsableForSending"), (IMP)hook_IMAccount_isUsableForSending, (IMP *)&orig_IMAccount_isUsableForSending);
     }
 
     Class imAcctCtrlCls = objc_getClass("IMAccountController");
@@ -1419,6 +1666,24 @@ static void IMBridgeIMInit(void) {
                              (IMP)hook_IMAccountController_activeIMessageAccount, (IMP *)&orig_IMAccountController_activeIMessageAccount);
         InstallHookIfPresent(imAcctCtrlCls, @selector(bestAccountForService:),
                              (IMP)hook_IMAccountController_bestAccountForService, (IMP *)&orig_IMAccountController_bestAccountForService);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"bestOperationalAccountForService:"),
+                             (IMP)hook_IMAccountController_bestOperationalAccountForService, (IMP *)&orig_IMAccountController_bestOperationalAccountForService);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"bestActiveAccountForService:"),
+                             (IMP)hook_IMAccountController_bestActiveAccountForService, (IMP *)&orig_IMAccountController_bestActiveAccountForService);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"bestConnectedAccountForService:"),
+                             (IMP)hook_IMAccountController_bestConnectedAccountForService, (IMP *)&orig_IMAccountController_bestConnectedAccountForService);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"_bestOperationalAccountForSendingForService:"),
+                             (IMP)hook_IMAccountController_bestOpAccountForSending, (IMP *)&orig_IMAccountController_bestOpAccountForSending);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"activeAccountsForService:"),
+                             (IMP)hook_IMAccountController_activeAccountsForService, (IMP *)&orig_IMAccountController_activeAccountsForService);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"operationalAccountsForService:"),
+                             (IMP)hook_IMAccountController_operationalAccountsForService, (IMP *)&orig_IMAccountController_operationalAccountsForService);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"connectedAccountsForService:"),
+                             (IMP)hook_IMAccountController_connectedAccountsForService, (IMP *)&orig_IMAccountController_connectedAccountsForService);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"accountActive:"),
+                             (IMP)hook_IMAccountController_accountActive, (IMP *)&orig_IMAccountController_accountActive);
+        InstallHookIfPresent(imAcctCtrlCls, NSSelectorFromString(@"accountConnected:"),
+                             (IMP)hook_IMAccountController_accountConnected, (IMP *)&orig_IMAccountController_accountConnected);
     }
 
     Class imServiceCls = objc_getClass("IMServiceImpl");
@@ -1427,6 +1692,12 @@ static void IMBridgeIMInit(void) {
                              (IMP)hook_IMServiceImpl_isEnabled, (IMP *)&orig_IMServiceImpl_isEnabled);
         InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"__ck_isMadridEnabled"),
                              (IMP)hook_IMServiceImpl_ckIsMadridEnabled, (IMP *)&orig_IMServiceImpl_ckIsMadridEnabled);
+        InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"__ck_isiMessage"),
+                             (IMP)hook_IMServiceImpl_ckIsIMessage, (IMP *)&orig_IMServiceImpl_ckIsIMessage);
+        InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"__ck_isSMS"),
+                             (IMP)hook_IMServiceImpl_ckIsSMS, (IMP *)&orig_IMServiceImpl_ckIsSMS);
+        InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"__ck_displayColor"),
+                             (IMP)hook_IMServiceImpl_ckDisplayColor, (IMP *)&orig_IMServiceImpl_ckDisplayColor);
         InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"canSendToRecipients:withAttachments:alertIfNotAvailable:"),
                              (IMP)hook_IMServiceImpl_canSendToRecipients, (IMP *)&orig_IMServiceImpl_canSendToRecipients);
         InstallHookIfPresent(imServiceCls, NSSelectorFromString(@"canSendMessageWithParts:subject:onConversation:error:"),
@@ -1483,10 +1754,32 @@ static void IMBridgeIMInit(void) {
         if (ckConvCls) {
             InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendToRecipients:withAttachments:alertIfNotAvailable:"),
                                  (IMP)hook_CKConversation_canSendToRecipients, (IMP *)&orig_CKConversation_canSendToRecipients);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendToRecipients:withAttachments:alertIfUnable:"),
+                                 (IMP)hook_CKConversation_canSendToRecipientsUnable, (IMP *)&orig_CKConversation_canSendToRecipientsUnable);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"_iMessage_canSendToRecipients:withAttachments:alertIfUnable:"),
+                                 (IMP)hook_CKConversation_iMsgCanSendToRecipients, (IMP *)&orig_CKConversation_iMsgCanSendToRecipients);
             InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendToRecipients:withAttachments:alertIfNotAvailable:isMadrid:"),
                                  (IMP)hook_CKConversation_canSendToRecipientsMadrid, (IMP *)&orig_CKConversation_canSendToRecipientsMadrid);
             InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendWithError:"),
                                  (IMP)hook_CKConversation_canSendWithError, (IMP *)&orig_CKConversation_canSendWithError);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendMessageComposition:error:"),
+                                 (IMP)hook_CKConversation_canSendComposition, (IMP *)&orig_CKConversation_canSendComposition);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendMessageWithParts:subject:error:"),
+                                 (IMP)hook_CKConversation_canSendParts, (IMP *)&orig_CKConversation_canSendParts);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"canSendMessageWithParts:subject:onService:error:"),
+                                 (IMP)hook_CKConversation_canSendPartsOnSvc, (IMP *)&orig_CKConversation_canSendPartsOnSvc);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"preferredServiceWithCanSend:error:"),
+                                 (IMP)hook_CKConversation_preferredSvcWithCanSend, (IMP *)&orig_CKConversation_preferredSvcWithCanSend);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"_preferredServiceCheckWithServer:canSend:error:"),
+                                 (IMP)hook_CKConversation_preferredSvcCheckWithServer, (IMP *)&orig_CKConversation_preferredSvcCheckWithServer);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"_chatHasValidAccount:forService:"),
+                                 (IMP)hook_CKConversation_chatHasValidAccount, (IMP *)&orig_CKConversation_chatHasValidAccount);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"_accountIsOperational:forService:"),
+                                 (IMP)hook_CKConversation_accountIsOperational, (IMP *)&orig_CKConversation_accountIsOperational);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"outgoingBubbleColor"),
+                                 (IMP)hook_CKConversation_outgoingBubbleColor, (IMP *)&orig_CKConversation_outgoingBubbleColor);
+            InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"buttonColor"),
+                                 (IMP)hook_CKConversation_buttonColor, (IMP *)&orig_CKConversation_buttonColor);
             InstallHookIfPresent(ckConvCls, NSSelectorFromString(@"isMadrid"),
                                  (IMP)hook_CKConversation_isMadrid, (IMP *)&orig_CKConversation_isMadrid);
         }
