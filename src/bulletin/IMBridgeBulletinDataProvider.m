@@ -315,7 +315,7 @@ static void EnsureBulletinBoardLoaded(void) {
                (unsigned long long)([[NSDate date] timeIntervalSince1970] * 1000.0),
                (unsigned)arc4random()];
     }
-    NSString *title = [rec[@"title"] isKindOfClass:[NSString class]] ? rec[@"title"] : @"com.apple.mobilesms-banner";
+    NSString *title = [rec[@"title"] isKindOfClass:[NSString class]] ? rec[@"title"] : @"IMBridge";
     NSString *message = [rec[@"message"] isKindOfClass:[NSString class]] ? rec[@"message"] : @"";
     double ts = [rec[@"ts"] respondsToSelector:@selector(doubleValue)] ? [rec[@"ts"] doubleValue] : [[NSDate date] timeIntervalSince1970];
     NSDate *date = [NSDate dateWithTimeIntervalSince1970:ts];
@@ -497,7 +497,7 @@ static void EnsureBulletinBoardLoaded(void) {
 
 - (void)publishSingleTitle:(NSString *)title message:(NSString *)message timestamp:(double)ts {
     if (!message || message.length == 0) return;
-    NSString *safeTitle = (title && title.length > 0) ? title : @"com.apple.mobilesms-banner";
+    NSString *safeTitle = (title && title.length > 0) ? title : @"IMBridge";
     NSString *uniqueId = [NSString stringWithFormat:@"com.local.imbridge.%llu.%u",
                           (unsigned long long)(ts * 1000.0),
                           (unsigned)arc4random()];
@@ -552,8 +552,8 @@ static void EnsureBulletinBoardLoaded(void) {
     }
     unlink([plistPath UTF8String]);
 
-    NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"com.apple.mobilesms-banner";
-    if (title.length == 0) title = @"com.apple.mobilesms-banner";
+    NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"IMBridge";
+    if (title.length == 0) title = @"IMBridge";
     double baseTs = [payload[@"ts"] respondsToSelector:@selector(doubleValue)]
         ? [payload[@"ts"] doubleValue]
         : [[NSDate date] timeIntervalSince1970];

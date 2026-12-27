@@ -16,15 +16,37 @@ static bool imb_banner_iequal_span(const char *a, size_t a_len, const char *b) {
     return true;
 }
 
+static double imb_banner_clamp_ratio(double ratio) {
+    if (!(ratio >= 0.0)) {
+        return (ratio < 0.0) ? 0.0 : IMB_BANNER_DEFAULT_TOP_OFFSET_RATIO;
+    }
+    if (ratio > 1.0) {
+        return 1.0;
+    }
+    return ratio;
+}
+
+void imb_banner_defaults_init(imb_banner_defaults_t *defaults) {
+    if (!defaults) {
+        return;
+    }
+    memset(defaults, 0, sizeof(*defaults));
+    defaults->top_offset_ratio = IMB_BANNER_DEFAULT_TOP_OFFSET_RATIO;
+    defaults->show_title = IMB_BANNER_DEFAULT_SHOW_TITLE;
+    defaults->font_size = IMB_BANNER_DEFAULT_FONT_SIZE;
+    defaults->font_name[0] = '\0';
+}
+
 void imb_banner_config_init(imb_banner_config_t *cfg) {
     if (!cfg) {
         return;
     }
+    memset(cfg, 0, sizeof(*cfg));
     cfg->bottom_margin = IMB_BANNER_DEFAULT_BOTTOM_MARGIN;
     cfg->keyboard_height = 0.0;
     cfg->dismiss_swipe_threshold = IMB_BANNER_DEFAULT_SWIPE_THRESHOLD;
     snprintf(cfg->app_name, sizeof(cfg->app_name), "%s", IMB_BANNER_DEFAULT_APP_NAME);
-    cfg->top_offset = IMB_BANNER_DEFAULT_TOP_OFFSET;
+    cfg->top_offset_ratio = IMB_BANNER_DEFAULT_TOP_OFFSET_RATIO;
     cfg->show_title = IMB_BANNER_DEFAULT_SHOW_TITLE;
     snprintf(cfg->font_name, sizeof(cfg->font_name), "%s", IMB_BANNER_DEFAULT_FONT_NAME);
     cfg->font_size = IMB_BANNER_DEFAULT_FONT_SIZE;
@@ -72,33 +94,28 @@ bool imb_banner_matches_app(const imb_banner_config_t *cfg, const char *section_
 void imb_banner_store_init_defaults(imb_banner_store_t *store) {
     if (!store) return;
     memset(store, 0, sizeof(*store));
+    imb_banner_defaults_init(&store->banner);
 
-    imb_banner_app_rule_t *r0 = &store->rules[0];
-    snprintf(r0->app_name, sizeof(r0->app_name), "com.apple.MobileSMS");
-    r0->top_offset = 900.0;
-    r0->show_title = false;
-    r0->font_size = 15.0;
-    r0->font_name[0] = '\0';
-    r0->title_font_size = 16.0;
+    imb_banner_app_override_t *a0 = &store->apps[0];
+    snprintf(a0->app_name, sizeof(a0->app_name), "com.apple.MobileSMS");
+    a0->field_mask = IMB_BANNER_FIELD_SHOW_TITLE;
+    a0->show_title = true;
 
-    imb_banner_app_rule_t *r1 = &store->rules[1];
-    snprintf(r1->app_name, sizeof(r1->app_name), "com.apple.mobileslideshow");
-    r1->top_offset = 700.0;
-    r1->show_title = true;
-    r1->font_size = 13.0;
-    r1->font_name[0] = '\0';
-    r1->title_font_size = 16.0;
+    imb_banner_app_override_t *a1 = &store->apps[1];
+    snprintf(a1->app_name, sizeof(a1->app_name), "com.apple.mobileslideshow");
+    a1->field_mask = IMB_BANNER_FIELD_FONT_SIZE;
+    a1->font_size = 5.0;
 
     store->count = 2;
 }
 
-const imb_banner_app_rule_t *imb_banner_store_find(const imb_banner_store_t *store, const char *section_id) {
+const imb_banner_app_override_t *imb_banner_store_find(const imb_banner_store_t *store, const char *section_id) {
     if (!store || store->count == 0 || !section_id || section_id[0] == '\0') {
         return NULL;
     }
-    const imb_banner_app_rule_t *wildcard_rule = NULL;
+    const imb_banner_app_override_t *wildcard_rule = NULL;
     for (size_t i = 0; i < store->count && i < IMB_BANNER_MAX_APPS; i++) {
-        const imb_banner_app_rule_t *r = &store->rules[i];
+        const imb_banner_app_override_t *r = &store->apps[i];
         if (strcmp(r->app_name, "*") == 0) {
             if (!wildcard_rule) wildcard_rule = r;
             continue;
@@ -110,14 +127,41 @@ const imb_banner_app_rule_t *imb_banner_store_find(const imb_banner_store_t *sto
     return wildcard_rule;
 }
 
-void imb_banner_config_apply_rule(imb_banner_config_t *cfg, const imb_banner_app_rule_t *rule) {
-    if (!cfg || !rule) return;
-    snprintf(cfg->app_name, sizeof(cfg->app_name), "%s", rule->app_name);
-    cfg->top_offset = rule->top_offset;
-    cfg->show_title = rule->show_title;
-    cfg->font_size = rule->font_size;
-    snprintf(cfg->font_name, sizeof(cfg->font_name), "%s", rule->font_name);
-    cfg->title_font_size = (rule->title_font_size > 0.0) ? rule->title_font_size : IMB_BANNER_DEFAULT_TITLE_FONT_SIZE;
+bool imb_banner_store_resolve(const imb_banner_store_t *store,
+                              const char *section_id,
+                              imb_banner_config_t *out_cfg) {
+    if (!store || !out_cfg) {
+        return false;
+    }
+    const imb_banner_app_override_t *ov = imb_banner_store_find(store, section_id);
+    if (!ov) {
+        return false;
+    }
+
+    imb_banner_config_init(out_cfg);
+    out_cfg->top_offset_ratio = imb_banner_clamp_ratio(store->banner.top_offset_ratio);
+    out_cfg->show_title = store->banner.show_title;
+    out_cfg->font_size = (store->banner.font_size >= 0.0)
+        ? store->banner.font_size
+        : IMB_BANNER_DEFAULT_FONT_SIZE;
+    snprintf(out_cfg->font_name, sizeof(out_cfg->font_name), "%s", store->banner.font_name);
+
+    snprintf(out_cfg->app_name, sizeof(out_cfg->app_name), "%s", ov->app_name);
+    if ((ov->field_mask & IMB_BANNER_FIELD_TOP_OFFSET_RATIO) != 0) {
+        out_cfg->top_offset_ratio = imb_banner_clamp_ratio(ov->top_offset_ratio);
+    }
+    if ((ov->field_mask & IMB_BANNER_FIELD_SHOW_TITLE) != 0) {
+        out_cfg->show_title = ov->show_title;
+    }
+    if ((ov->field_mask & IMB_BANNER_FIELD_FONT_SIZE) != 0) {
+        if (ov->font_size >= 0.0) {
+            out_cfg->font_size = ov->font_size;
+        }
+    }
+    if ((ov->field_mask & IMB_BANNER_FIELD_FONT_NAME) != 0) {
+        snprintf(out_cfg->font_name, sizeof(out_cfg->font_name), "%s", ov->font_name);
+    }
+    return true;
 }
 
 double imb_banner_effective_margin(const imb_banner_config_t *cfg) {
@@ -133,33 +177,20 @@ double imb_banner_compute_shown_y(imb_size_t container_bounds_size,
                                     double banner_height,
                                     const imb_banner_config_t *cfg) {
     double h = (banner_height > 0.0) ? banner_height : 0.0;
-    if (cfg && cfg->top_offset >= 0.0) {
-        double kb = (cfg->keyboard_height > 0.0) ? cfg->keyboard_height : 0.0;
-        double max_y = container_bounds_size.height - h - kb;
-        if (max_y < 0.0) {
-            max_y = 0.0;
-        }
-        double y = cfg->top_offset;
-        if (y < 0.0) {
-            y = 0.0;
-        }
-        if (y > max_y) {
-            y = max_y;
-        }
-        return y;
+    double kb = (cfg && cfg->keyboard_height > 0.0) ? cfg->keyboard_height : 0.0;
+    double usable_h = container_bounds_size.height - h - kb;
+    if (usable_h < 0.0) {
+        usable_h = 0.0;
     }
-    double effective_margin = imb_banner_effective_margin(cfg);
-    double y = container_bounds_size.height - h - effective_margin;
-    if (y < 0.0) {
-        y = 0.0;
-    }
-    return y;
+    double ratio = cfg ? imb_banner_clamp_ratio(cfg->top_offset_ratio) : IMB_BANNER_DEFAULT_TOP_OFFSET_RATIO;
+    return ratio * usable_h;
 }
 
 double imb_banner_compute_hidden_y_for_config(imb_size_t container_bounds_size,
                                               double banner_height,
                                               const imb_banner_config_t *cfg) {
-    if (cfg && cfg->top_offset == 0.0) {
+    double ratio = cfg ? imb_banner_clamp_ratio(cfg->top_offset_ratio) : IMB_BANNER_DEFAULT_TOP_OFFSET_RATIO;
+    if (ratio == 0.0) {
         double h = (banner_height > 0.0) ? banner_height : 0.0;
         return -h;
     }
@@ -220,7 +251,8 @@ imb_rect_t imb_banner_remap_top_frame_to_bottom(imb_rect_t proposed,
     if (container_size.height <= 0.0 || proposed.height <= 0.0) {
         return out;
     }
-    if (cfg && cfg->top_offset == 0.0) {
+    double ratio = cfg ? imb_banner_clamp_ratio(cfg->top_offset_ratio) : IMB_BANNER_DEFAULT_TOP_OFFSET_RATIO;
+    if (ratio == 0.0) {
         return out;
     }
     double shown_y = imb_banner_compute_shown_y(container_size, proposed.height, cfg);
@@ -350,7 +382,7 @@ bool imb_banner_queue_enqueue(imb_banner_queue_t *q,
     }
     imb_banner_item_t *slot = &q->items[q->tail];
     memset(slot, 0, sizeof(*slot));
-    const char *safe_title = (title && title[0] != '\0') ? title : "com.apple.mobilesms-banner";
+    const char *safe_title = (title && title[0] != '\0') ? title : "imbridge";
     snprintf(slot->title, sizeof(slot->title), "%s", safe_title);
     snprintf(slot->message, sizeof(slot->message), "%s", message);
     slot->delay_ms = (delay_ms >= 0.0) ? delay_ms : 0.0;

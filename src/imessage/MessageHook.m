@@ -1579,7 +1579,7 @@ static NSString *ExtractMessageGuid(id message) {
 }
 
 static void SendUplinkAsync(NSString *recipient, NSString *text, NSString *guid) {
-    NSString *rCopy = [recipient copy] ?: @IMB_DEFAULT_BANNER_HANDLE;
+    NSString *rCopy = [recipient copy] ?: @IMB_DEFAULT_BRIDGE_HANDLE;
     NSString *tCopy = [text copy] ?: @"";
     NSString *gCopy = [guid copy] ?: @"";
 
@@ -1714,7 +1714,7 @@ static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char 
 
     NSString *uplinkRecipient = imb_is_local_virtual_handle([chatIdent UTF8String])
         ? chatIdent
-        : @IMB_DEFAULT_BANNER_HANDLE;
+        : @IMB_DEFAULT_BRIDGE_HANDLE;
     SendUplinkAsync(uplinkRecipient, msgText, msgGuid);
     return YES;
 }
@@ -1964,7 +1964,7 @@ static void InjectFZMessageOnMainThread(const imb_fz_message_spec_t *specCopy) {
     if (!imb_validate_fz_message_spec(specCopy)) {
         return;
     }
-    NSString *sender = [NSString stringWithUTF8String:specCopy->sender] ?: @IMB_DEFAULT_BANNER_HANDLE;
+    NSString *sender = [NSString stringWithUTF8String:specCopy->sender] ?: @IMB_DEFAULT_BRIDGE_HANDLE;
     NSString *text = [NSString stringWithUTF8String:specCopy->text] ?: @"";
     NSString *guid = [NSString stringWithUTF8String:specCopy->guid] ?: [[NSUUID UUID] UUIDString];
     uint64_t flags = specCopy->flags;

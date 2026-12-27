@@ -159,39 +159,82 @@ static NSString *GetBannerPlistPath(void) {
     return [GetBridgeDirPath() stringByAppendingPathComponent:@"banner.plist"];
 }
 
-static void ParseBannerRuleDictInto(NSDictionary *entry, NSString *appName, imb_banner_app_rule_t *rule) {
-    if (!entry || !rule) return;
-    memset(rule, 0, sizeof(*rule));
-    snprintf(rule->app_name, sizeof(rule->app_name), "%s", [appName UTF8String] ?: "");
-    rule->top_offset = IMB_BANNER_DEFAULT_TOP_OFFSET;
-    rule->show_title = IMB_BANNER_DEFAULT_SHOW_TITLE;
-    rule->font_size = IMB_BANNER_DEFAULT_FONT_SIZE;
-    rule->font_name[0] = '\0';
-    rule->title_font_size = IMB_BANNER_DEFAULT_TITLE_FONT_SIZE;
-
-    id topVal = entry[@"top_offset"];
-    if ([topVal respondsToSelector:@selector(doubleValue)]) {
-        rule->top_offset = [topVal doubleValue];
+static double ClampBannerRatio(double r) {
+    if (!(r >= 0.0)) {
+        return (r < 0.0) ? 0.0 : IMB_BANNER_DEFAULT_TOP_OFFSET_RATIO;
     }
-    id titleVal = entry[@"title"];
+    if (r > 1.0) {
+        return 1.0;
+    }
+    return r;
+}
+
+static void ParseBannerDefaultsDictInto(NSDictionary *entry, imb_banner_defaults_t *defaults) {
+    if (!entry || !defaults) return;
+    imb_banner_defaults_init(defaults);
+
+    id ratioVal = entry[@"top_offset_ratio"];
+    if ([ratioVal respondsToSelector:@selector(doubleValue)]) {
+        defaults->top_offset_ratio = ClampBannerRatio([ratioVal doubleValue]);
+    }
+    id titleVal = entry[@"show_title"] ?: entry[@"title"];
     if ([titleVal respondsToSelector:@selector(boolValue)]) {
-        rule->show_title = [titleVal boolValue] ? true : false;
+        defaults->show_title = [titleVal boolValue] ? true : false;
     } else if ([titleVal respondsToSelector:@selector(doubleValue)]) {
-        rule->show_title = ([titleVal doubleValue] != 0.0);
+        defaults->show_title = ([titleVal doubleValue] != 0.0);
     }
     id fontSize = entry[@"font_size"];
     if ([fontSize respondsToSelector:@selector(doubleValue)]) {
-        rule->font_size = [fontSize doubleValue];
-    }
-    id titleFontSize = entry[@"title_font_size"];
-    if ([titleFontSize respondsToSelector:@selector(doubleValue)]) {
-        rule->title_font_size = [titleFontSize doubleValue];
+        double fs = [fontSize doubleValue];
+        if (fs >= 0.0) {
+            defaults->font_size = fs;
+        }
     }
     id fontName = entry[@"font_name"];
     if ([fontName isKindOfClass:[NSString class]]) {
-        snprintf(rule->font_name, sizeof(rule->font_name), "%s", [(NSString *)fontName UTF8String] ?: "");
+        snprintf(defaults->font_name, sizeof(defaults->font_name), "%s", [(NSString *)fontName UTF8String] ?: "");
     } else if ([fontName respondsToSelector:@selector(stringValue)]) {
-        snprintf(rule->font_name, sizeof(rule->font_name), "%s", [[fontName stringValue] UTF8String] ?: "");
+        snprintf(defaults->font_name, sizeof(defaults->font_name), "%s", [[fontName stringValue] UTF8String] ?: "");
+    }
+}
+
+static void ParseBannerOverrideDictInto(NSDictionary *entry, NSString *appName, imb_banner_app_override_t *ov) {
+    if (!entry || !ov) return;
+    memset(ov, 0, sizeof(*ov));
+    snprintf(ov->app_name, sizeof(ov->app_name), "%s", [appName UTF8String] ?: "");
+
+    id ratioVal = entry[@"top_offset_ratio"];
+    if (ratioVal != nil && [ratioVal respondsToSelector:@selector(doubleValue)]) {
+        ov->field_mask |= IMB_BANNER_FIELD_TOP_OFFSET_RATIO;
+        ov->top_offset_ratio = ClampBannerRatio([ratioVal doubleValue]);
+    }
+    id titleVal = entry[@"show_title"] ?: entry[@"title"];
+    if (titleVal != nil) {
+        if ([titleVal respondsToSelector:@selector(boolValue)]) {
+            ov->field_mask |= IMB_BANNER_FIELD_SHOW_TITLE;
+            ov->show_title = [titleVal boolValue] ? true : false;
+        } else if ([titleVal respondsToSelector:@selector(doubleValue)]) {
+            ov->field_mask |= IMB_BANNER_FIELD_SHOW_TITLE;
+            ov->show_title = ([titleVal doubleValue] != 0.0);
+        }
+    }
+    id fontSize = entry[@"font_size"];
+    if (fontSize != nil && [fontSize respondsToSelector:@selector(doubleValue)]) {
+        double fs = [fontSize doubleValue];
+        if (fs >= 0.0) {
+            ov->field_mask |= IMB_BANNER_FIELD_FONT_SIZE;
+            ov->font_size = fs;
+        }
+    }
+    id fontName = entry[@"font_name"];
+    if (fontName != nil) {
+        if ([fontName isKindOfClass:[NSString class]]) {
+            ov->field_mask |= IMB_BANNER_FIELD_FONT_NAME;
+            snprintf(ov->font_name, sizeof(ov->font_name), "%s", [(NSString *)fontName UTF8String] ?: "");
+        } else if ([fontName respondsToSelector:@selector(stringValue)]) {
+            ov->field_mask |= IMB_BANNER_FIELD_FONT_NAME;
+            snprintf(ov->font_name, sizeof(ov->font_name), "%s", [[fontName stringValue] UTF8String] ?: "");
+        }
     }
 }
 
@@ -214,32 +257,32 @@ static void ReloadBannerConfigFromDiskIfChanged(void) {
     }
 
     imb_banner_store_t newStore;
-    memset(&newStore, 0, sizeof(newStore));
+    imb_banner_store_init_defaults(&newStore);
 
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
     if ([dict isKindOfClass:[NSDictionary class]]) {
-        BOOL hasNestedApps = NO;
-        for (id key in dict) {
-            id val = dict[key];
-            if ([key isKindOfClass:[NSString class]] && [val isKindOfClass:[NSDictionary class]]) {
-                hasNestedApps = YES;
-                if (newStore.count < IMB_BANNER_MAX_APPS) {
-                    ParseBannerRuleDictInto((NSDictionary *)val, (NSString *)key, &newStore.rules[newStore.count]);
-                    if (newStore.rules[newStore.count].app_name[0] != '\0') {
-                        newStore.count++;
+        id bannerObj = dict[@"banner"];
+        if ([bannerObj isKindOfClass:[NSDictionary class]]) {
+            ParseBannerDefaultsDictInto((NSDictionary *)bannerObj, &newStore.banner);
+        }
+        id appsObj = dict[@"apps"];
+        if ([appsObj isKindOfClass:[NSDictionary class]]) {
+            newStore.count = 0;
+            NSDictionary *appsDict = (NSDictionary *)appsObj;
+            for (id key in appsDict) {
+                id val = appsDict[key];
+                if ([key isKindOfClass:[NSString class]] && [val isKindOfClass:[NSDictionary class]]) {
+                    if (newStore.count < IMB_BANNER_MAX_APPS) {
+                        ParseBannerOverrideDictInto((NSDictionary *)val, (NSString *)key, &newStore.apps[newStore.count]);
+                        if (newStore.apps[newStore.count].app_name[0] != '\0') {
+                            newStore.count++;
+                        }
                     }
                 }
             }
         }
-        if (!hasNestedApps && [dict[@"app_name"] isKindOfClass:[NSString class]]) {
-            ParseBannerRuleDictInto(dict, (NSString *)dict[@"app_name"], &newStore.rules[0]);
-            newStore.count = 1;
-        }
     }
 
-    if (newStore.count == 0) {
-        imb_banner_store_init_defaults(&newStore);
-    }
     gBannerStore = newStore;
     gBannerPlistLoadedOnce = YES;
     gBannerPlistMtime = st.st_mtime;
@@ -299,11 +342,12 @@ static BOOL IsBannerContextMatchingApp(id context) {
         return gActiveBannerMatchesApp;
     }
     NSString *secID = ExtractSectionIDFromBannerContext(context);
-    const imb_banner_app_rule_t *rule = imb_banner_store_find(&gBannerStore, [secID UTF8String]);
-    if (!rule) {
+    double savedKb = gBannerConfig.keyboard_height;
+    if (!imb_banner_store_resolve(&gBannerStore, [secID UTF8String], &gBannerConfig)) {
+        gBannerConfig.keyboard_height = savedKb;
         return NO;
     }
-    imb_banner_config_apply_rule(&gBannerConfig, rule);
+    gBannerConfig.keyboard_height = savedKb;
     return YES;
 }
 
@@ -668,7 +712,7 @@ static void EnsureDaemonRunning(void) {
 /* ==================== Sequential Queue & Direct Bulletin Delivery ==================== */
 
 static void PresentSystemBannerDirect(NSString *title, NSString *message) {
-    NSString *safeTitle = (title && title.length > 0) ? title : @"com.apple.mobilesms-banner";
+    NSString *safeTitle = (title && title.length > 0) ? title : @"imbridge";
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
     if (safeMsg.length == 0) return;
 
@@ -828,7 +872,7 @@ static void PumpNextQueuedBanner(void) {
     uint64_t now = CurrentTimeMs();
     imb_banner_item_t nextItem;
     if (imb_banner_queue_on_ready_to_present(&gBannerQueue, now, &nextItem)) {
-        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"com.apple.mobilesms-banner";
+        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"imbridge";
         NSString *msg = [NSString stringWithUTF8String:nextItem.message] ?: @"";
         TweakAppendLog([NSString stringWithFormat:@"Presenting queued bottom banner: %@", msg]);
         PresentSystemBannerDirect(title, msg);
@@ -846,7 +890,7 @@ static void PumpNextQueuedBanner(void) {
 
 static void EnqueueSequentialMessages(NSString *title, NSArray *messages, double intervalMs) {
     if (!messages || messages.count == 0) return;
-    const char *cTitle = [title UTF8String] ?: "com.apple.mobilesms-banner";
+    const char *cTitle = [title UTF8String] ?: "imbridge";
     for (id obj in messages) {
         if (![obj isKindOfClass:[NSString class]]) continue;
         NSString *s = (NSString *)obj;
@@ -1065,29 +1109,36 @@ static CGRect ComputeStripWindowBottomFrame(UIWindow *win, const imb_banner_conf
     CGFloat sh = screenBounds.size.height;
     CGFloat bw = win.bounds.size.width;
     CGFloat bh = win.bounds.size.height;
-    CGFloat margin = (CGFloat)imb_banner_effective_margin(cfg);
 
     UIInterfaceOrientation orient = [UIApplication sharedApplication]
         ? [[UIApplication sharedApplication] statusBarOrientation]
         : UIInterfaceOrientationPortrait;
 
     if (orient == UIInterfaceOrientationPortraitUpsideDown) {
-        CGFloat y = margin;
-        if (y + bh > sh) y = sh - bh;
+        imb_size_t scr = { (double)sw, (double)sh };
+        CGFloat shownY = (CGFloat)imb_banner_compute_shown_y(scr, (double)bh, cfg);
+        CGFloat y = sh - bh - shownY;
+        if (y < 0.0f) y = 0.0f;
         return CGRectMake((sw - bw) * 0.5f, y, bw, bh);
     }
     if (orient == UIInterfaceOrientationLandscapeRight) {
-        CGFloat x = sw - bh - margin;
+        imb_size_t scr = { (double)sh, (double)sw };
+        CGFloat shownY = (CGFloat)imb_banner_compute_shown_y(scr, (double)bh, cfg);
+        CGFloat x = sw - bh - shownY;
         if (x < 0.0f) x = 0.0f;
         return CGRectMake(x, (sh - bw) * 0.5f, bh, bw);
     }
     if (orient == UIInterfaceOrientationLandscapeLeft) {
-        CGFloat x = margin;
+        imb_size_t scr = { (double)sh, (double)sw };
+        CGFloat shownY = (CGFloat)imb_banner_compute_shown_y(scr, (double)bh, cfg);
+        CGFloat x = shownY;
         if (x + bh > sw) x = sw - bh;
         return CGRectMake(x, (sh - bw) * 0.5f, bh, bw);
     }
 
-    CGFloat y = sh - bh - margin;
+    imb_size_t scr = { (double)sw, (double)sh };
+    CGFloat y = (CGFloat)imb_banner_compute_shown_y(scr, (double)bh, cfg);
+    if (y + bh > sh) y = sh - bh;
     if (y < 0.0f) y = 0.0f;
     return CGRectMake((sw - bw) * 0.5f, y, bw, bh);
 }
@@ -1168,7 +1219,7 @@ static CGRect RemapBannerFrameForView(UIView *view, CGRect proposed) {
         imb_banner_config_t stripCfg = gBannerConfig;
         stripCfg.bottom_margin = 0.0;
         stripCfg.keyboard_height = 0.0;
-        stripCfg.top_offset = -1.0;
+        stripCfg.top_offset_ratio = (gBannerConfig.top_offset_ratio > 0.0) ? 1.0 : 0.0;
         mapped = imb_banner_remap_top_frame_to_bottom(pRect, cSize, &stripCfg);
     } else {
         mapped = imb_banner_remap_top_frame_to_bottom(pRect, cSize, &gBannerConfig);
@@ -1668,7 +1719,7 @@ static void DismissIOS7BannerController(id controller) {
 
 static BOOL ProcessIOS7BannerPan(id controllerOrView, UIPanGestureRecognizer *pan) {
     ReloadBannerConfigFromDiskIfChanged();
-    if (gBannerConfig.top_offset == 0.0) {
+    if (gBannerConfig.top_offset_ratio <= 0.0) {
         return NO;
     }
     if (![pan isKindOfClass:[UIPanGestureRecognizer class]]) {
@@ -1778,7 +1829,7 @@ static void hook_SBBannerContextView_layoutSubviews(id self, SEL _cmd) {
     EnsureKeyboardObserversInstalled();
     LogBannerHierarchyOnce(v);
     EnsureBannerWindowAndClippingSafe(v);
-    if (gBannerConfig.top_offset != 0.0 &&
+    if (gBannerConfig.top_offset_ratio > 0.0 &&
         !gBannerDragging && !gBannerAnimating && gBannerPhase != IMB_BANNER_PHASE_DISMISSING) {
         BOOL isStrip = NO;
         imb_size_t cSize = ContainerSizeForBannerView(v, &isStrip);
@@ -2315,7 +2366,7 @@ static void IMBridgeSpringBoardInit(void) {
         unlink([plistPath UTF8String]);
         if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
 
-        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"com.apple.mobilesms-banner";
+        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"imbridge";
         double intervalMs = [payload[@"interval_ms"] respondsToSelector:@selector(doubleValue)]
             ? [payload[@"interval_ms"] doubleValue] : 1200.0;
 

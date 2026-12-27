@@ -9,48 +9,50 @@
 extern "C" {
 #endif
 
-#define MB_DEFAULT_BRIDGE_DIR         "/var/mobile/Library/IMBridge"
-#define MB_ENV_BRIDGE_DIR             "IMBRIDGE_DIR"
-#define MB_DEFAULT_LISTEN_PORT        8788
-#define MB_ENV_LISTEN_PORT            "IMBRIDGE_PORT"
-#define MB_DEFAULT_INJECT_PORT        8789
-#define MB_ENV_INJECT_PORT            "IMBRIDGE_INJECT_PORT"
-#define MB_DEFAULT_NOTIFY_INTERVAL_MS 1300
-#define MB_ENV_NOTIFY_INTERVAL_MS     "IMBRIDGE_NOTIFY_INTERVAL_MS"
+#define MB_DEFAULT_BRIDGE_DIR              "/var/mobile/Library/IMBridge"
+#define MB_ENV_BRIDGE_DIR                  "IMBRIDGE_DIR"
+#define MB_DEFAULT_APPS_DIR                "/Applications"
+#define MB_ENV_APPS_DIR                    "IMBRIDGE_APPS_DIR"
+#define MB_DEFAULT_LISTEN_PORT             8788
+#define MB_ENV_LISTEN_PORT                 "IMBRIDGE_PORT"
+#define MB_DEFAULT_INJECT_PORT             8789
+#define MB_ENV_INJECT_PORT                 "IMBRIDGE_INJECT_PORT"
+#define MB_DEFAULT_NOTIFY_INTERVAL_MS      1300
+#define MB_ENV_NOTIFY_INTERVAL_MS          "IMBRIDGE_NOTIFY_INTERVAL_MS"
 
-#define MB_NOTIFY_START               "com.local.imbridge.start"
-#define MB_NOTIFY_STOP                "com.local.imbridge.stop"
-#define MB_NOTIFY_TOGGLE              "com.local.imbridge.toggle"
-#define MB_NOTIFY_BANNER              "com.local.imbridge.notify"
-#define MB_NOTIFY_STATE_SYNC          "com.local.imbridge.state"
+#define MB_NOTIFY_START                    "com.local.imbridge.start"
+#define MB_NOTIFY_STOP                     "com.local.imbridge.stop"
+#define MB_NOTIFY_TOGGLE                   "com.local.imbridge.toggle"
+#define MB_NOTIFY_BANNER                   "com.local.imbridge.notify"
+#define MB_NOTIFY_STATE_SYNC               "com.local.imbridge.state"
 
-#define MB_PID_FILENAME               "imbridged.pid"
-#define MB_STATE_FILENAME             "state"
-#define MB_NOTIFY_PLIST_FILENAME      "notify.plist"
-#define MB_BANNER_PLIST_FILENAME      "banner.plist"
-#define MB_LOG_FILENAME               "imbridged.log"
+#define MB_PID_FILENAME                    "imbridged.pid"
+#define MB_STATE_FILENAME                  "state"
+#define MB_NOTIFY_PLIST_FILENAME           "notify.plist"
+#define MB_BANNER_PLIST_FILENAME           "banner.plist"
+#define MB_LOG_FILENAME                    "imbridged.log"
 
-#define MB_DEFAULT_SMS_APP_ID           "com.apple.MobileSMS"
-#define MB_DEFAULT_SMS_BANNER_SENDER    "com.apple.mobilesms-banner"
-#define MB_DEFAULT_PHOTOS_APP_ID        "com.apple.mobileslideshow"
-#define MB_DEFAULT_PHOTOS_BANNER_SENDER "com.apple.mobileslideshow-banner"
-#define MB_BANNER_SENDER_SUFFIX         "-banner"
-#define MB_BANNER_MAX_APPS              32
-#define MB_SEQUENCE_COUNT               3
+#define MB_DEFAULT_BRIDGE_HANDLE           "imbridge"
+#define MB_DEFAULT_SMS_APP_ID              "com.apple.MobileSMS"
+#define MB_DEFAULT_PHOTOS_APP_ID           "com.apple.mobileslideshow"
+#define MB_BANNER_MAX_APPS                 32
+#define MB_APP_MAX_ENTRIES                 64
+#define MB_APP_MAX_ALIASES                 8
 
-#define MB_BANNER_DEFAULT_APP_NAME        MB_DEFAULT_SMS_APP_ID
-#define MB_BANNER_DEFAULT_TOP_OFFSET      900.0
-#define MB_BANNER_DEFAULT_SHOW_TITLE      0
-#define MB_BANNER_DEFAULT_FONT_NAME       ""
-#define MB_BANNER_DEFAULT_FONT_SIZE       15.0
+#define MB_BANNER_DEFAULT_TOP_OFFSET_RATIO 0.9
+#define MB_BANNER_DEFAULT_SHOW_TITLE       0
+#define MB_BANNER_DEFAULT_FONT_SIZE        15.0
+#define MB_BANNER_DEFAULT_FONT_NAME        ""
+#define MB_BANNER_PHOTOS_DEFAULT_FONT_SIZE 5.0
 
-#define MB_BANNER_PHOTOS_TOP_OFFSET       700.0
-#define MB_BANNER_PHOTOS_SHOW_TITLE       1
-#define MB_BANNER_PHOTOS_FONT_SIZE        13.0
+#define MB_BANNER_FIELD_TOP_OFFSET_RATIO   (1U << 0)
+#define MB_BANNER_FIELD_SHOW_TITLE         (1U << 1)
+#define MB_BANNER_FIELD_FONT_SIZE          (1U << 2)
+#define MB_BANNER_FIELD_FONT_NAME          (1U << 3)
 
-#define MB_HTTP_MAX_HEADER_BYTES      65536U
-#define MB_HTTP_MAX_BODY_BYTES        (1024U * 1024U)
-#define MB_QUEUE_CAP                  64
+#define MB_HTTP_MAX_HEADER_BYTES           65536U
+#define MB_HTTP_MAX_BODY_BYTES             (1024U * 1024U)
+#define MB_QUEUE_CAP                       64
 
 typedef struct {
     char bridge_dir[512];
@@ -60,17 +62,38 @@ typedef struct {
 } mb_daemon_config_t;
 
 typedef struct {
-    char app_name[128];
-    double top_offset;
+    double top_offset_ratio;
     int show_title;
     double font_size;
     char font_name[64];
-} mb_banner_app_rule_t;
+} mb_banner_defaults_t;
 
 typedef struct {
-    mb_banner_app_rule_t apps[MB_BANNER_MAX_APPS];
+    char app_name[128];
+    unsigned int field_mask;
+    double top_offset_ratio;
+    int show_title;
+    double font_size;
+    char font_name[64];
+} mb_banner_app_override_t;
+
+typedef struct {
+    mb_banner_defaults_t banner;
+    mb_banner_app_override_t apps[MB_BANNER_MAX_APPS];
     size_t count;
 } mb_banner_store_t;
+
+typedef struct {
+    char bundle_id[128];
+    char display_name[128];
+    char aliases[MB_APP_MAX_ALIASES][128];
+    size_t alias_count;
+} mb_app_entry_t;
+
+typedef struct {
+    mb_app_entry_t apps[MB_APP_MAX_ENTRIES];
+    size_t count;
+} mb_app_registry_t;
 
 typedef enum {
     MB_HTTP_METHOD_UNKNOWN = 0,
@@ -100,19 +123,18 @@ typedef struct {
 typedef struct {
     int status_code;
     char content_type[64];
-    char body[2048];
+    char body[8192];
     size_t body_len;
 } mb_http_response_t;
 
 typedef enum {
-    MB_JOB_SEQUENCE = 1,
-    MB_JOB_DOWNLINK = 2
+    MB_JOB_DOWNLINK = 1
 } mb_job_type_t;
 
 typedef struct {
     mb_job_type_t type;
     char sender[128];
-    char text[1024];
+    char text[4096];
     int seq_index;
     uint64_t generation;
     int delay_before_ms;
@@ -146,6 +168,8 @@ struct mb_daemon_ctx {
     int seq_in_flight;
     uint64_t last_activation_ms;
 
+    mb_app_registry_t app_registry;
+
     mb_delivery_job_t queue[MB_QUEUE_CAP];
     size_t q_head;
     size_t q_tail;
@@ -170,27 +194,42 @@ void mb_release_pid_lock(int fd, const char *pid_path);
 int mb_read_state(const char *state_path);
 int mb_write_state(const char *state_path, int active);
 
-/* Multi-app banner.plist & JSON configuration helpers */
-void mb_banner_app_rule_init(mb_banner_app_rule_t *rule, const char *app_name);
+/* Unified imbridge recipient matching */
+int mb_is_bridge_recipient(const char *recipient, char *out_normalized, size_t out_cap);
+
+/* /Applications reverse scanner & bundle identifier registry */
+void mb_app_registry_init(mb_app_registry_t *reg);
+int mb_app_registry_add(mb_app_registry_t *reg,
+                        const char *bundle_id,
+                        const char *alias,
+                        int is_primary_display_name);
+int mb_scan_applications_dir(const char *apps_dir, mb_app_registry_t *reg);
+int mb_resolve_app_identifier(const mb_app_registry_t *reg,
+                              const char *input_key,
+                              char *out_bundle_id,
+                              size_t out_cap);
+int mb_format_app_registry_list(const mb_app_registry_t *reg,
+                                char *out,
+                                size_t out_cap);
+
+/* Dual-layer banner.plist & JSON configuration helpers */
+void mb_banner_defaults_init(mb_banner_defaults_t *defaults);
+void mb_banner_app_override_init(mb_banner_app_override_t *ov, const char *app_name);
 void mb_banner_store_init(mb_banner_store_t *store);
 int mb_banner_store_find_index(const mb_banner_store_t *store, const char *app_name);
-mb_banner_app_rule_t *mb_banner_store_upsert(mb_banner_store_t *store, const char *app_name);
-int mb_make_banner_sender_for_app(const char *app_name, char *out_sender, size_t out_cap);
-int mb_extract_banner_app_from_recipient(const char *recipient,
-                                         char *out_app_id,
-                                         size_t out_app_cap,
-                                         char *out_sender,
-                                         size_t out_sender_cap);
+mb_banner_app_override_t *mb_banner_store_upsert(mb_banner_store_t *store, const char *app_name);
+int mb_banner_store_remove(mb_banner_store_t *store, const char *app_name);
 int mb_read_banner_plist(const char *plist_path, mb_banner_store_t *out_store);
 int mb_write_banner_plist(const char *plist_path, const mb_banner_store_t *store);
-int mb_format_banner_rule_json(const mb_banner_app_rule_t *rule,
-                               char *out,
-                               size_t out_cap);
-int mb_apply_banner_rule_json(mb_banner_app_rule_t *rule,
-                              const char *json_or_fenced,
-                              size_t len,
-                              char *err_buf,
-                              size_t err_cap);
+int mb_format_banner_store_json(const mb_banner_store_t *store,
+                                char *out,
+                                size_t out_cap);
+int mb_apply_banner_store_json(mb_banner_store_t *store,
+                               const mb_app_registry_t *registry,
+                               const char *json_or_fenced,
+                               size_t len,
+                               char *err_buf,
+                               size_t err_cap);
 
 /* Notification plist & TCP downlink helpers */
 int mb_write_notify_plist(const char *plist_path,
@@ -229,7 +268,7 @@ int mb_http_format_response(const mb_http_response_t *resp,
                             char *out_buf,
                             size_t out_cap);
 
-/* Daemon context, sequencer & request execution */
+/* Daemon context & request execution */
 int mb_daemon_ctx_init(mb_daemon_ctx_t *ctx, const mb_daemon_config_t *cfg);
 void mb_daemon_ctx_set_callbacks(mb_daemon_ctx_t *ctx,
                                  mb_deliver_fn deliver_cb,
@@ -256,8 +295,6 @@ void mb_daemon_handle_http_request(mb_daemon_ctx_t *ctx,
                                    const char *body,
                                    size_t body_len,
                                    mb_http_response_t *out_resp);
-
-const char *mb_sequence_message_at(size_t index);
 
 #ifdef __cplusplus
 }

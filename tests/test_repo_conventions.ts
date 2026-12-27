@@ -342,8 +342,9 @@ function assertProtocolAlignment(): void {
   assert.ok(msgH.includes('8788') && tweakM.includes('8788'));
   assert.ok(msgH.includes('8789'));
   assert.ok(
-    msgH.includes('com.apple.mobilesms-banner') &&
-      (msgM.includes('com.apple.mobilesms-banner') || msgM.includes('IMB_DEFAULT_BANNER_HANDLE'))
+    msgH.includes('IMB_DEFAULT_BRIDGE_HANDLE') &&
+      msgH.includes('"imbridge"') &&
+      (msgM.includes('"imbridge"') || msgM.includes('IMB_DEFAULT_BRIDGE_HANDLE'))
   );
   assert.ok(msgM.includes('FZMessage'));
   assert.ok(msgM.includes('didSendMessage:forChat:style:'));
@@ -383,7 +384,8 @@ function assertProtocolAlignment(): void {
   assert.ok(tweakM.includes('SBDefaultBannerTextView'));
   assert.ok(tweakM.includes('SBDefaultBannerView'));
   assert.ok(tweakM.includes('banner.plist'));
-  assert.ok(tweakM.includes('imb_banner_store_find'));
+  assert.ok(tweakM.includes('imb_banner_store_resolve'));
+  assert.ok(tweakM.includes('top_offset_ratio'));
   assert.ok(tweakM.includes('imb_banner_compute_centered_text_rect'));
   assert.ok(tweakM.includes('seedBulletin'));
   assert.ok(tweakM.includes('SBBannerContainerView'));
@@ -393,7 +395,7 @@ function assertProtocolAlignment(): void {
   assert.ok(tweakM.includes('self.bounds') || tweakM.includes('container.bounds'));
 
   /* Ensure deprecated virtual handles are completely removed */
-  const bannedHandles = ['bot' + '@local', 'imbridge' + '@air'];
+  const bannedHandles = ['-' + 'banner', 'bot' + '@local', 'imbridge' + '@air'];
   const scanDirs = [
     SRC_DIR,
     path.join(REPO_ROOT, 'tests'),

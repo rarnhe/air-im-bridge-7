@@ -250,34 +250,37 @@ fi
 if [ ! -f /var/mobile/Library/IMBridge/state ]; then
     printf "0" > /var/mobile/Library/IMBridge/state
 fi
-if [ ! -f /var/mobile/Library/IMBridge/banner.plist ] || grep -q "<key>app_name</key>" /var/mobile/Library/IMBridge/banner.plist 2>/dev/null; then
+if [ ! -f /var/mobile/Library/IMBridge/banner.plist ] || ! grep -q "<key>banner</key>" /var/mobile/Library/IMBridge/banner.plist 2>/dev/null || ! grep -q "<key>top_offset_ratio</key>" /var/mobile/Library/IMBridge/banner.plist 2>/dev/null; then
+    if [ -f /var/mobile/Library/IMBridge/banner.plist ]; then
+        cp -f /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.plist.bak 2>/dev/null || true
+    fi
     cat > /var/mobile/Library/IMBridge/banner.plist <<'PLIST_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>com.apple.MobileSMS</key>
-	<dict>
-		<key>top_offset</key>
-		<real>900.0</real>
-		<key>title</key>
-		<false/>
-		<key>font_size</key>
-		<real>15.0</real>
-		<key>font_name</key>
-		<string></string>
-	</dict>
-	<key>com.apple.mobileslideshow</key>
-	<dict>
-		<key>top_offset</key>
-		<real>700.0</real>
-		<key>title</key>
-		<true/>
-		<key>font_size</key>
-		<real>13.0</real>
-		<key>font_name</key>
-		<string></string>
-	</dict>
+  <key>banner</key>
+  <dict>
+    <key>top_offset_ratio</key>
+    <real>0.9</real>
+    <key>show_title</key>
+    <false/>
+    <key>font_size</key>
+    <real>15.0</real>
+  </dict>
+  <key>apps</key>
+  <dict>
+    <key>com.apple.MobileSMS</key>
+    <dict>
+      <key>show_title</key>
+      <true/>
+    </dict>
+    <key>com.apple.mobileslideshow</key>
+    <dict>
+      <key>font_size</key>
+      <real>5.0</real>
+    </dict>
+  </dict>
 </dict>
 </plist>
 PLIST_EOF

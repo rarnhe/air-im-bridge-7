@@ -187,7 +187,61 @@ static NSString *NSUTF8Str(const char *s) {
 
 @end
 
-#pragma mark - Banner Plist Foundation Fallback
+#pragma mark - Banner Plist & /Applications Registry Foundation Helpers
+
+static void ParseFoundationBannerFields(NSDictionary *sub,
+                                        mb_banner_defaults_t *defaultsOut,
+                                        mb_banner_app_override_t *overrideOut) {
+    if (![sub isKindOfClass:[NSDictionary class]]) return;
+
+    id ratioObj = sub[@"top_offset_ratio"];
+    if ([ratioObj respondsToSelector:@selector(doubleValue)]) {
+        double v = [ratioObj doubleValue];
+        if (v >= 0.0 && v <= 1.0) {
+            if (defaultsOut) defaultsOut->top_offset_ratio = v;
+            if (overrideOut) {
+                overrideOut->top_offset_ratio = v;
+                overrideOut->field_mask |= MB_BANNER_FIELD_TOP_OFFSET_RATIO;
+            }
+        }
+    }
+
+    id titleObj = sub[@"show_title"] ?: sub[@"title"];
+    if ([titleObj respondsToSelector:@selector(boolValue)]) {
+        int b = [titleObj boolValue] ? 1 : 0;
+        if (defaultsOut) defaultsOut->show_title = b;
+        if (overrideOut) {
+            overrideOut->show_title = b;
+            overrideOut->field_mask |= MB_BANNER_FIELD_SHOW_TITLE;
+        }
+    }
+
+    id sizeObj = sub[@"font_size"];
+    if ([sizeObj respondsToSelector:@selector(doubleValue)]) {
+        double v = [sizeObj doubleValue];
+        if (v >= 0.0) {
+            if (defaultsOut) defaultsOut->font_size = v;
+            if (overrideOut) {
+                overrideOut->font_size = v;
+                overrideOut->field_mask |= MB_BANNER_FIELD_FONT_SIZE;
+            }
+        }
+    }
+
+    id fontObj = sub[@"font_name"];
+    if ([fontObj isKindOfClass:[NSString class]]) {
+        const char *fstr = [(NSString *)fontObj UTF8String];
+        if (fstr && strlen(fstr) < 64) {
+            if (defaultsOut) {
+                snprintf(defaultsOut->font_name, sizeof(defaultsOut->font_name), "%s", fstr);
+            }
+            if (overrideOut) {
+                snprintf(overrideOut->font_name, sizeof(overrideOut->font_name), "%s", fstr);
+                overrideOut->field_mask |= MB_BANNER_FIELD_FONT_NAME;
+            }
+        }
+    }
+}
 
 static void EnsureBannerPlistReadableAsXML(mb_daemon_ctx_t *ctx) {
     if (!ctx || ctx->banner_plist_path[0] == '\0') return;
@@ -198,7 +252,7 @@ static void EnsureBannerPlistReadableAsXML(mb_daemon_ctx_t *ctx) {
         mb_banner_store_t defaultStore;
         mb_banner_store_init(&defaultStore);
         if (mb_write_banner_plist(ctx->banner_plist_path, &defaultStore) == 0) {
-            AppendLogNS([NSString stringWithFormat:@"Initialized default multi-app banner.plist at %@", path]);
+            AppendLogNS([NSString stringWithFormat:@"Initialized default dual-layer banner.plist at %@", path]);
         } else {
             AppendLogNS([NSString stringWithFormat:@"Failed to initialize banner.plist at %@: %@",
                          path, NSUTF8Str(strerror(errno))]);
@@ -240,51 +294,130 @@ static void EnsureBannerPlistReadableAsXML(mb_daemon_ctx_t *ctx) {
     }
 
     NSDictionary *rootDict = (NSDictionary *)plistObj;
+    id bannerObj = rootDict[@"banner"];
+    id appsObj = rootDict[@"apps"];
+
     mb_banner_store_t convertedStore;
+    if (![bannerObj isKindOfClass:[NSDictionary class]] && ![appsObj isKindOfClass:[NSDictionary class]]) {
+        mb_banner_store_init(&convertedStore);
+        if (mb_write_banner_plist(ctx->banner_plist_path, &convertedStore) == 0) {
+            AppendLogNS([NSString stringWithFormat:@"Migrated legacy banner.plist to dual-layer XML at %@", path]);
+        } else {
+            AppendLogNS([NSString stringWithFormat:@"Failed to migrate legacy banner.plist at %@", path]);
+        }
+        pthread_mutex_unlock(&ctx->banner_mu);
+        return;
+    }
+
     memset(&convertedStore, 0, sizeof(convertedStore));
-
-    for (id rawKey in rootDict) {
-        if (![rawKey isKindOfClass:[NSString class]]) continue;
-        id rawVal = rootDict[rawKey];
-        if (![rawVal isKindOfClass:[NSDictionary class]]) continue;
-
-        NSString *appKey = (NSString *)rawKey;
-        NSDictionary *sub = (NSDictionary *)rawVal;
-        mb_banner_app_rule_t *rule = mb_banner_store_upsert(&convertedStore, [appKey UTF8String]);
-        if (!rule) continue;
-
-        id topObj = sub[@"top_offset"];
-        if ([topObj respondsToSelector:@selector(doubleValue)]) {
-            double v = [topObj doubleValue];
-            if (v >= 0.0) rule->top_offset = v;
-        }
-        id titleObj = sub[@"title"] ?: sub[@"show_title"];
-        if ([titleObj respondsToSelector:@selector(boolValue)]) {
-            rule->show_title = [titleObj boolValue] ? 1 : 0;
-        }
-        id sizeObj = sub[@"font_size"];
-        if ([sizeObj respondsToSelector:@selector(doubleValue)]) {
-            double v = [sizeObj doubleValue];
-            if (v >= 0.0) rule->font_size = v;
-        }
-        id fontObj = sub[@"font_name"];
-        if ([fontObj isKindOfClass:[NSString class]]) {
-            const char *fstr = [(NSString *)fontObj UTF8String];
-            if (fstr) {
-                snprintf(rule->font_name, sizeof(rule->font_name), "%s", fstr);
-            }
+    mb_banner_defaults_init(&convertedStore.banner);
+    if ([bannerObj isKindOfClass:[NSDictionary class]]) {
+        ParseFoundationBannerFields((NSDictionary *)bannerObj, &convertedStore.banner, NULL);
+    }
+    if ([appsObj isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *appsDict = (NSDictionary *)appsObj;
+        for (id rawKey in appsDict) {
+            if (![rawKey isKindOfClass:[NSString class]]) continue;
+            id rawVal = appsDict[rawKey];
+            if (![rawVal isKindOfClass:[NSDictionary class]]) continue;
+            const char *appCStr = [(NSString *)rawKey UTF8String];
+            if (!appCStr || appCStr[0] == '\0') continue;
+            mb_banner_app_override_t *ov = mb_banner_store_upsert(&convertedStore, appCStr);
+            if (!ov) continue;
+            ParseFoundationBannerFields((NSDictionary *)rawVal, NULL, ov);
         }
     }
 
-    if (convertedStore.count > 0 && mb_write_banner_plist(ctx->banner_plist_path, &convertedStore) == 0) {
-        AppendLogNS([NSString stringWithFormat:@"Converted %@ banner.plist (%lu app rules) to standard XML at %@",
+    if (mb_write_banner_plist(ctx->banner_plist_path, &convertedStore) == 0) {
+        AppendLogNS([NSString stringWithFormat:@"Converted %@ banner.plist (%lu app overrides) to standard XML at %@",
                      isBinaryPlist ? @"binary (bplist00)" : @"Foundation",
                      (unsigned long)convertedStore.count,
                      path]);
     } else {
-        AppendLogNS([NSString stringWithFormat:@"Failed to convert banner.plist at %@ to standard XML (parsed_apps=%lu)",
+        AppendLogNS([NSString stringWithFormat:@"Failed to convert banner.plist at %@ to standard XML (apps=%lu)",
                      path, (unsigned long)convertedStore.count]);
     }
+    pthread_mutex_unlock(&ctx->banner_mu);
+}
+
+static void RefreshAppRegistryWithFoundation(mb_daemon_ctx_t *ctx) {
+    if (!ctx) return;
+
+    const char *envAppsDir = getenv(MB_ENV_APPS_DIR);
+    const char *appsDirCStr = (envAppsDir && envAppsDir[0] != '\0') ? envAppsDir : MB_DEFAULT_APPS_DIR;
+    NSString *appsDir = NSUTF8Str(appsDirCStr);
+
+    mb_app_registry_t reg;
+    (void)mb_scan_applications_dir(appsDirCStr, &reg);
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSError *dirErr = nil;
+    NSArray *entries = [fm contentsOfDirectoryAtPath:appsDir error:&dirErr];
+    if (entries) {
+        NSArray *lprojOrder = @[@"en.lproj", @"Base.lproj", @"zh_CN.lproj", @"zh-Hans.lproj"];
+        for (id item in entries) {
+            if (![item isKindOfClass:[NSString class]]) continue;
+            NSString *entry = (NSString *)item;
+            if (![[entry pathExtension] isEqualToString:@"app"]) continue;
+
+            NSString *appPath = [appsDir stringByAppendingPathComponent:entry];
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:appPath isDirectory:&isDir] || !isDir) continue;
+
+            NSString *infoPath = [appPath stringByAppendingPathComponent:@"Info.plist"];
+            NSData *infoData = [NSData dataWithContentsOfFile:infoPath options:0 error:nil];
+            if (!infoData) continue;
+
+            id plistObj = [NSPropertyListSerialization propertyListWithData:infoData
+                                                                    options:NSPropertyListImmutable
+                                                                     format:NULL
+                                                                      error:nil];
+            if (![plistObj isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *infoDict = (NSDictionary *)plistObj;
+
+            id bidObj = infoDict[@"CFBundleIdentifier"];
+            if (![bidObj isKindOfClass:[NSString class]] || [(NSString *)bidObj length] == 0) continue;
+            const char *bidCStr = [(NSString *)bidObj UTF8String];
+            if (!bidCStr || bidCStr[0] == '\0') continue;
+
+            NSString *dirName = [entry stringByDeletingPathExtension];
+            if (dirName.length > 0 && [dirName UTF8String]) {
+                (void)mb_app_registry_add(&reg, bidCStr, [dirName UTF8String], 0);
+            }
+            id bnameObj = infoDict[@"CFBundleName"];
+            if ([bnameObj isKindOfClass:[NSString class]] && [(NSString *)bnameObj length] > 0 && [(NSString *)bnameObj UTF8String]) {
+                (void)mb_app_registry_add(&reg, bidCStr, [(NSString *)bnameObj UTF8String], 1);
+            }
+            id dnameObj = infoDict[@"CFBundleDisplayName"];
+            if ([dnameObj isKindOfClass:[NSString class]] && [(NSString *)dnameObj length] > 0 && [(NSString *)dnameObj UTF8String]) {
+                (void)mb_app_registry_add(&reg, bidCStr, [(NSString *)dnameObj UTF8String], 1);
+            }
+
+            for (NSString *lproj in lprojOrder) {
+                NSString *stringsPath = [[appPath stringByAppendingPathComponent:lproj]
+                                         stringByAppendingPathComponent:@"InfoPlist.strings"];
+                NSData *strData = [NSData dataWithContentsOfFile:stringsPath options:0 error:nil];
+                if (!strData) continue;
+                id strObj = [NSPropertyListSerialization propertyListWithData:strData
+                                                                       options:NSPropertyListImmutable
+                                                                        format:NULL
+                                                                         error:nil];
+                if (![strObj isKindOfClass:[NSDictionary class]]) continue;
+                NSDictionary *strDict = (NSDictionary *)strObj;
+                id locName = strDict[@"CFBundleName"];
+                if ([locName isKindOfClass:[NSString class]] && [(NSString *)locName length] > 0 && [(NSString *)locName UTF8String]) {
+                    (void)mb_app_registry_add(&reg, bidCStr, [(NSString *)locName UTF8String], 1);
+                }
+                id locDisp = strDict[@"CFBundleDisplayName"];
+                if ([locDisp isKindOfClass:[NSString class]] && [(NSString *)locDisp length] > 0 && [(NSString *)locDisp UTF8String]) {
+                    (void)mb_app_registry_add(&reg, bidCStr, [(NSString *)locDisp UTF8String], 1);
+                }
+            }
+        }
+    }
+
+    pthread_mutex_lock(&ctx->banner_mu);
+    ctx->app_registry = reg;
     pthread_mutex_unlock(&ctx->banner_mu);
 }
 
@@ -299,38 +432,8 @@ static void BridgeDeliverCallback(const mb_delivery_job_t *job,
     NSString *senderStr = NSUTF8Str(job->sender);
     NSString *textStr = NSUTF8Str(job->text);
 
-    if (job->type == MB_JOB_SEQUENCE) {
-        char injectBuf[2048];
-        int ilen = mb_build_inject_payload(job->sender, job->text, injectBuf, sizeof(injectBuf));
-        if (ilen > 0) {
-            int tcpRc = -1;
-            const int maxAttempts = 4; /* initial try + up to 3 retries */
-            int attemptsMade = 0;
-            for (int attempt = 0; attempt < maxAttempts; attempt++) {
-                if (attempt > 0) {
-                    usleep(200000); /* 200ms */
-                }
-                if (!mb_daemon_is_active(&daemon->_core)) {
-                    AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] canceled before delivery (inactive)",
-                                 job->seq_index, MB_SEQUENCE_COUNT]);
-                    return;
-                }
-                attemptsMade = attempt + 1;
-                tcpRc = mb_send_tcp_line("127.0.0.1", cfg->inject_port, injectBuf, (size_t)ilen, 400);
-                if (tcpRc == 0) {
-                    break;
-                }
-            }
-            if (tcpRc == 0) {
-                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] delivered to imagent 127.0.0.1:%d (sender=%@, attempt=%d): %@",
-                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port, senderStr, attemptsMade, textStr]);
-            } else {
-                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] imagent 127.0.0.1:%d unavailable after %d attempts (sender=%@): %@",
-                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port, attemptsMade, senderStr, textStr]);
-            }
-        }
-    } else if (job->type == MB_JOB_DOWNLINK) {
-        char injectBuf[2048];
+    if (job->type == MB_JOB_DOWNLINK) {
+        char injectBuf[8192];
         int ilen = mb_build_inject_payload(job->sender, job->text, injectBuf, sizeof(injectBuf));
         if (ilen > 0) {
             int tcpRc = -1;
@@ -468,7 +571,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
         resp.body_len = blen;
     }
 
-    char outBuf[4096];
+    char outBuf[16384];
     int totalLen = mb_http_format_response(&resp, outBuf, sizeof(outBuf));
     if (totalLen <= 0) {
         [conn closeConnection];
@@ -554,7 +657,10 @@ static void BridgeLogCallback(const char *line, void *userdata) {
                 }
 
                 mb_http_request_head_t localHead = conn.reqHead;
-                if (strcmp(localHead.path, "/uplink") == 0 || strcmp(localHead.path, "/trigger") == 0) {
+                if (strcmp(localHead.path, "/uplink") == 0) {
+                    EnsureBannerPlistReadableAsXML(&self->_core);
+                    RefreshAppRegistryWithFoundation(&self->_core);
+                } else if (strcmp(localHead.path, "/trigger") == 0) {
                     EnsureBannerPlistReadableAsXML(&self->_core);
                 }
                 mb_http_response_t resp;
@@ -586,7 +692,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
                     return;
                 }
 
-                char outBuf[4096];
+                char outBuf[16384];
                 int totalLen = mb_http_format_response(&resp, outBuf, sizeof(outBuf));
                 if (totalLen <= 0) {
                     [conn closeConnection];
@@ -789,6 +895,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
     ConfigureLogger(self->_core.log_path);
     unlink(self->_core.notify_plist_path);
     EnsureBannerPlistReadableAsXML(&self->_core);
+    RefreshAppRegistryWithFoundation(&self->_core);
 
     int lockFD = -1;
     if (mb_acquire_pid_lock(self->_core.pid_path, &lockFD) != 0) {
@@ -822,8 +929,9 @@ static void BridgeLogCallback(const char *line, void *userdata) {
 
     [self registerDarwinNotifications];
 
-    AppendLogNS([NSString stringWithFormat:@"imbridged initialized (pid=%d, uid=%d, dir=%@, state=%d)",
-                 (int)getpid(), (int)getuid(), NSUTF8Str(cfg->bridge_dir), mb_daemon_is_active(&self->_core)]);
+    AppendLogNS([NSString stringWithFormat:@"imbridged initialized (pid=%d, uid=%d, dir=%@, state=%d, apps=%lu)",
+                 (int)getpid(), (int)getuid(), NSUTF8Str(cfg->bridge_dir), mb_daemon_is_active(&self->_core),
+                 (unsigned long)self->_core.app_registry.count]);
     return YES;
 }
 

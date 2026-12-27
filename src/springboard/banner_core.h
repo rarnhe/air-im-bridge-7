@@ -11,7 +11,7 @@ extern "C" {
 
 #define IMB_BANNER_DEFAULT_BOTTOM_MARGIN 24.0
 #define IMB_BANNER_DEFAULT_APP_NAME "com.apple.MobileSMS"
-#define IMB_BANNER_DEFAULT_TOP_OFFSET 900.0
+#define IMB_BANNER_DEFAULT_TOP_OFFSET_RATIO 0.9
 #define IMB_BANNER_DEFAULT_SHOW_TITLE false
 #define IMB_BANNER_DEFAULT_FONT_NAME ""
 #define IMB_BANNER_DEFAULT_FONT_SIZE 15.0
@@ -20,6 +20,11 @@ extern "C" {
 #define IMB_BANNER_DEFAULT_FLICK_VELOCITY 300.0
 #define IMB_BANNER_QUEUE_CAPACITY 32
 #define IMB_BANNER_MAX_APPS 32
+
+#define IMB_BANNER_FIELD_TOP_OFFSET_RATIO (1U << 0)
+#define IMB_BANNER_FIELD_SHOW_TITLE       (1U << 1)
+#define IMB_BANNER_FIELD_FONT_SIZE        (1U << 2)
+#define IMB_BANNER_FIELD_FONT_NAME        (1U << 3)
 
 typedef struct {
     double width;
@@ -38,7 +43,7 @@ typedef struct {
     double keyboard_height;
     double dismiss_swipe_threshold;
     char app_name[128];
-    double top_offset;
+    double top_offset_ratio;
     bool show_title;
     char font_name[64];
     double font_size;
@@ -46,16 +51,24 @@ typedef struct {
 } imb_banner_config_t;
 
 typedef struct {
-    char app_name[128];
-    double top_offset;
+    double top_offset_ratio;
     bool show_title;
     double font_size;
     char font_name[64];
-    double title_font_size;
-} imb_banner_app_rule_t;
+} imb_banner_defaults_t;
 
 typedef struct {
-    imb_banner_app_rule_t rules[IMB_BANNER_MAX_APPS];
+    char app_name[128];
+    unsigned int field_mask;
+    double top_offset_ratio;
+    bool show_title;
+    double font_size;
+    char font_name[64];
+} imb_banner_app_override_t;
+
+typedef struct {
+    imb_banner_defaults_t banner;
+    imb_banner_app_override_t apps[IMB_BANNER_MAX_APPS];
     size_t count;
 } imb_banner_store_t;
 
@@ -81,13 +94,16 @@ typedef enum {
     IMB_BANNER_PHASE_DISMISSING = 3
 } imb_banner_phase_t;
 
-/* Default config & multi-app store */
+/* Default config & two-layer multi-app store */
+void imb_banner_defaults_init(imb_banner_defaults_t *defaults);
 void imb_banner_config_init(imb_banner_config_t *cfg);
 double imb_banner_effective_margin(const imb_banner_config_t *cfg);
 bool imb_banner_matches_app(const imb_banner_config_t *cfg, const char *section_id);
 void imb_banner_store_init_defaults(imb_banner_store_t *store);
-const imb_banner_app_rule_t *imb_banner_store_find(const imb_banner_store_t *store, const char *section_id);
-void imb_banner_config_apply_rule(imb_banner_config_t *cfg, const imb_banner_app_rule_t *rule);
+const imb_banner_app_override_t *imb_banner_store_find(const imb_banner_store_t *store, const char *section_id);
+bool imb_banner_store_resolve(const imb_banner_store_t *store,
+                              const char *section_id,
+                              imb_banner_config_t *out_cfg);
 
 /* Layout & animation coordinate calculations (uses container bounds, not UIScreen) */
 double imb_banner_compute_shown_y(imb_size_t container_bounds_size,
