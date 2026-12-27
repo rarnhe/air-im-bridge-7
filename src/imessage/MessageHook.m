@@ -109,6 +109,8 @@ static BOOL IsBridgeEnabledNow(void) {
 - (void)setRoomName:(NSString *)roomName;
 - (void)didSendMessage:(id)message forChat:(id)chat style:(unsigned char)style;
 - (void)didReceiveMessage:(id)message forChat:(id)chat style:(unsigned char)style;
+- (void)notifyDidSendMessageID:(NSString *)messageID;
+- (void)didReceiveMessageDeliveryReceiptForMessageID:(NSString *)messageID date:(NSDate *)date;
 - (void)dismissViewControllerAnimated:(BOOL)flag completion:(void (^)(void))completion;
 - (id)delegate;
 - (id)firstRunDelegate;
@@ -119,6 +121,7 @@ static BOOL IsBridgeEnabledNow(void) {
 - (NSArray *)activeSessions;
 - (id)anySessionForServiceName:(NSString *)serviceName;
 - (id)sessionForAccount:(id)account;
+- (BOOL)isAccountActive:(id)account;
 - (NSString *)accountID;
 - (id)session;
 - (void)createSessionIfNecessary;
@@ -823,6 +826,7 @@ static BOOL hook_CKMessageEntryView_privShouldDisableSendButton(id self, SEL _cm
 
 static BOOL (*orig_IMChat_canSendMessage)(id, SEL, id) = NULL;
 static BOOL (*orig_IMChat_canSendTransfer)(id, SEL, id) = NULL;
+static void (*orig_IMChat_sendMessage)(id, SEL, id) = NULL;
 
 static BOOL hook_IMChat_canSendMessage(id self, SEL _cmd, id message) {
     if (IsBridgeEnabledNow()) return YES;
@@ -832,6 +836,23 @@ static BOOL hook_IMChat_canSendMessage(id self, SEL _cmd, id message) {
 static BOOL hook_IMChat_canSendTransfer(id self, SEL _cmd, id transfer) {
     if (IsBridgeEnabledNow()) return YES;
     return orig_IMChat_canSendTransfer ? orig_IMChat_canSendTransfer(self, _cmd, transfer) : NO;
+}
+
+static NSString *ExtractChatIdentifier(id chat);
+static NSString *ExtractMessageText(id message);
+static NSString *ExtractMessageGuid(id message);
+
+static void hook_IMChat_sendMessage(id self, SEL _cmd, id message) {
+    if (gIsMobileSMS && IsBridgeEnabledNow()) {
+        NSString *chatIdent = ExtractChatIdentifier(self);
+        NSString *msgGuid = ExtractMessageGuid(message);
+        NSString *msgText = ExtractMessageText(message);
+        MsgHookLog([NSString stringWithFormat:@"[MobileSMS] IMChat sendMessage: chat=%@ guid=%@ text_len=%lu",
+                    chatIdent ?: @"", msgGuid ?: @"", (unsigned long)msgText.length]);
+    }
+    if (orig_IMChat_sendMessage) {
+        orig_IMChat_sendMessage(self, _cmd, message);
+    }
 }
 
 /* ==================== Stage 1C: Markdown & Lightweight HTML Bubble Rendering ==================== */
@@ -1500,17 +1521,58 @@ static BOOL hook_CKMessages_privShouldShowRegWizard(id self, SEL _cmd) {
 
 typedef void (*IMDServiceSessionSendFn)(id, SEL, id, id, unsigned char);
 typedef void (*IMDServiceSessionSendAcctFn)(id, SEL, id, id, unsigned char, id);
+typedef void (*IMDServiceSessionProcessFn)(id, SEL, id, id, unsigned char, id);
 
 #define MAX_HOOKED_SESSION_CLASSES 16
+#define RECENT_GUID_CACHE_CAP 16
 typedef struct {
     Class cls;
     IMDServiceSessionSendFn orig_send;
     IMDServiceSessionSendAcctFn orig_send_acct;
+    IMDServiceSessionProcessFn orig_process;
 } SessionHookSlot;
 
 static SessionHookSlot gSessionHooks[MAX_HOOKED_SESSION_CLASSES];
 static int gSessionHookCount = 0;
 static pthread_mutex_t gSessionHookLock = PTHREAD_MUTEX_INITIALIZER;
+
+static char gRecentInterceptedGuids[RECENT_GUID_CACHE_CAP][64];
+static int gRecentGuidCursor = 0;
+static pthread_mutex_t gRecentGuidLock = PTHREAD_MUTEX_INITIALIZER;
+
+static BOOL CheckAndMarkInterceptedGuid(const char *guid) {
+    if (!guid || guid[0] == '\0') {
+        return NO;
+    }
+    pthread_mutex_lock(&gRecentGuidLock);
+    for (int i = 0; i < RECENT_GUID_CACHE_CAP; i++) {
+        if (gRecentInterceptedGuids[i][0] != '\0' &&
+            strncmp(gRecentInterceptedGuids[i], guid, sizeof(gRecentInterceptedGuids[i])) == 0) {
+            pthread_mutex_unlock(&gRecentGuidLock);
+            return YES;
+        }
+    }
+    snprintf(gRecentInterceptedGuids[gRecentGuidCursor], sizeof(gRecentInterceptedGuids[gRecentGuidCursor]), "%s", guid);
+    gRecentGuidCursor = (gRecentGuidCursor + 1) % RECENT_GUID_CACHE_CAP;
+    pthread_mutex_unlock(&gRecentGuidLock);
+    return NO;
+}
+
+static BOOL IsGuidRecentlyIntercepted(const char *guid) {
+    if (!guid || guid[0] == '\0') {
+        return NO;
+    }
+    pthread_mutex_lock(&gRecentGuidLock);
+    for (int i = 0; i < RECENT_GUID_CACHE_CAP; i++) {
+        if (gRecentInterceptedGuids[i][0] != '\0' &&
+            strncmp(gRecentInterceptedGuids[i], guid, sizeof(gRecentInterceptedGuids[i])) == 0) {
+            pthread_mutex_unlock(&gRecentGuidLock);
+            return YES;
+        }
+    }
+    pthread_mutex_unlock(&gRecentGuidLock);
+    return NO;
+}
 
 static IMDServiceSessionSendFn LookupOrigSend(id selfObj) {
     Class c = object_getClass(selfObj);
@@ -1536,6 +1598,23 @@ static IMDServiceSessionSendAcctFn LookupOrigSendAcct(id selfObj) {
         for (int i = 0; i < gSessionHookCount; i++) {
             if (gSessionHooks[i].cls == c && gSessionHooks[i].orig_send_acct != NULL) {
                 IMDServiceSessionSendAcctFn fn = gSessionHooks[i].orig_send_acct;
+                pthread_mutex_unlock(&gSessionHookLock);
+                return fn;
+            }
+        }
+        c = class_getSuperclass(c);
+    }
+    pthread_mutex_unlock(&gSessionHookLock);
+    return NULL;
+}
+
+static IMDServiceSessionProcessFn LookupOrigProcess(id selfObj) {
+    Class c = object_getClass(selfObj);
+    pthread_mutex_lock(&gSessionHookLock);
+    while (c) {
+        for (int i = 0; i < gSessionHookCount; i++) {
+            if (gSessionHooks[i].cls == c && gSessionHooks[i].orig_process != NULL) {
+                IMDServiceSessionProcessFn fn = gSessionHooks[i].orig_process;
                 pthread_mutex_unlock(&gSessionHookLock);
                 return fn;
             }
@@ -1709,6 +1788,11 @@ static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char 
         return NO;
     }
 
+    if (CheckAndMarkInterceptedGuid([msgGuid UTF8String])) {
+        MsgHookLog([NSString stringWithFormat:@"[imagent] Deduplicated outgoing message (chat=%@, guid=%@)", chatIdent, msgGuid]);
+        return YES;
+    }
+
     /* Mark message locally sent & delivered without hitting Apple servers */
     unsigned long long curFlags = [message respondsToSelector:@selector(flags)] ? [message flags] : 0ULL;
     unsigned long long nextFlags = imb_compute_outgoing_delivered_flags(curFlags);
@@ -1737,8 +1821,14 @@ static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char 
     dispatch_async(dispatch_get_main_queue(), ^{
         if ([session respondsToSelector:@selector(didSendMessage:forChat:style:)]) {
             [session didSendMessage:message forChat:chat style:style];
-            MsgHookLog([NSString stringWithFormat:@"Marked outgoing message delivered (chat=%@, guid=%@)", chatIdent, msgGuid]);
         }
+        if (msgGuid.length > 0 && [session respondsToSelector:@selector(notifyDidSendMessageID:)]) {
+            [session notifyDidSendMessageID:msgGuid];
+        }
+        if (msgGuid.length > 0 && [session respondsToSelector:@selector(didReceiveMessageDeliveryReceiptForMessageID:date:)]) {
+            [session didReceiveMessageDeliveryReceiptForMessageID:msgGuid date:[NSDate date]];
+        }
+        MsgHookLog([NSString stringWithFormat:@"[imagent] Marked outgoing message sent+delivered (chat=%@, guid=%@)", chatIdent, msgGuid]);
     });
 
     NSString *uplinkRecipient = imb_is_local_virtual_handle([chatIdent UTF8String])
@@ -1749,6 +1839,9 @@ static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char 
 }
 
 static void hook_IMDServiceSession_sendMessage(id self, SEL _cmd, id message, id chat, unsigned char style) {
+    NSString *chatIdent = ExtractChatIdentifier(chat);
+    NSString *msgGuid = ExtractMessageGuid(message);
+    MsgHookLog([NSString stringWithFormat:@"[imagent] sendMessage chat=%@ guid=%@", chatIdent, msgGuid]);
     if (TryInterceptOutgoing(self, message, chat, style)) {
         return;
     }
@@ -1760,12 +1853,46 @@ static void hook_IMDServiceSession_sendMessage(id self, SEL _cmd, id message, id
 
 static void hook_IMDServiceSession_sendMessageAccount(id self, SEL _cmd, id message, id chat, unsigned char style, id account) {
     (void)account;
+    NSString *chatIdent = ExtractChatIdentifier(chat);
+    NSString *msgGuid = ExtractMessageGuid(message);
+    MsgHookLog([NSString stringWithFormat:@"[imagent] sendMessageAccount chat=%@ guid=%@", chatIdent, msgGuid]);
     if (TryInterceptOutgoing(self, message, chat, style)) {
         return;
     }
     IMDServiceSessionSendAcctFn orig = LookupOrigSendAcct(self);
     if (orig) {
         orig(self, _cmd, message, chat, style, account);
+    }
+}
+
+static void hook_IMDServiceSession_processMessageForSending(id self, SEL _cmd, id message, id chat, unsigned char style, id completionBlock) {
+    NSString *chatIdent = ExtractChatIdentifier(chat);
+    NSString *msgText = ExtractMessageText(message);
+    NSString *msgGuid = ExtractMessageGuid(message);
+    MsgHookLog([NSString stringWithFormat:@"[imagent] processMessageForSending chat=%@ guid=%@ hasBlock=%d",
+                chatIdent, msgGuid, completionBlock ? 1 : 0]);
+
+    IMDServiceSessionProcessFn orig = LookupOrigProcess(self);
+    if (orig) {
+        orig(self, _cmd, message, chat, style, completionBlock);
+    } else {
+        (void)TryInterceptOutgoing(self, message, chat, style);
+        return;
+    }
+
+    BOOL hasRealAcct = HasRealLoggedInIMessageAccount();
+    if (imb_should_intercept_outgoing_for_account(IsBridgeEnabledNow(),
+                                                   hasRealAcct ? true : false,
+                                                   [chatIdent UTF8String],
+                                                   [chatIdent UTF8String],
+                                                   [msgText UTF8String])) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!IsGuidRecentlyIntercepted([msgGuid UTF8String])) {
+                MsgHookLog([NSString stringWithFormat:@"[imagent] processMessageForSending fallback intercept (chat=%@, guid=%@)",
+                            chatIdent, msgGuid]);
+                (void)TryInterceptOutgoing(self, message, chat, style);
+            }
+        });
     }
 }
 
@@ -1800,10 +1927,12 @@ static void HookServiceSessionClassIfNeeded(Class cls) {
     gSessionHooks[slotIdx].cls = cls;
     gSessionHooks[slotIdx].orig_send = NULL;
     gSessionHooks[slotIdx].orig_send_acct = NULL;
+    gSessionHooks[slotIdx].orig_process = NULL;
     pthread_mutex_unlock(&gSessionHookLock);
 
     SEL sendSel = @selector(sendMessage:toChat:style:);
     SEL sendAcctSel = @selector(sendMessage:toChat:style:account:);
+    SEL processSel = NSSelectorFromString(@"processMessageForSending:toChat:style:completionBlock:");
     Class superCls = class_getSuperclass(cls);
 
     Method mSend = class_getInstanceMethod(cls, sendSel);
@@ -1823,6 +1952,16 @@ static void HookServiceSessionClassIfNeeded(Class cls) {
         MSHookMessageEx(cls, sendAcctSel, (IMP)hook_IMDServiceSession_sendMessageAccount, &origImp);
         pthread_mutex_lock(&gSessionHookLock);
         gSessionHooks[slotIdx].orig_send_acct = (IMDServiceSessionSendAcctFn)origImp;
+        pthread_mutex_unlock(&gSessionHookLock);
+    }
+
+    Method mProc = class_getInstanceMethod(cls, processSel);
+    Method superProc = superCls ? class_getInstanceMethod(superCls, processSel) : NULL;
+    if (mProc && mProc != superProc && method_getImplementation(mProc) != (IMP)hook_IMDServiceSession_processMessageForSending) {
+        IMP origImp = NULL;
+        MSHookMessageEx(cls, processSel, (IMP)hook_IMDServiceSession_processMessageForSending, &origImp);
+        pthread_mutex_lock(&gSessionHookLock);
+        gSessionHooks[slotIdx].orig_process = (IMDServiceSessionProcessFn)origImp;
         pthread_mutex_unlock(&gSessionHookLock);
     }
 }
@@ -1854,7 +1993,83 @@ static void hook_IMDServiceSession_sessionDidBecomeActive(id self, SEL _cmd) {
     }
 }
 
-static id FindActiveIMessageSession(void) {
+static BOOL gInSessionLookup = NO;
+static id FindActiveIMessageSession(void);
+
+static BOOL IsIMessageAccountIdentifier(id acctCtrl, id accountOrID) {
+    if (!accountOrID) {
+        return YES;
+    }
+    if ([accountOrID isKindOfClass:[NSString class]]) {
+        NSString *aid = (NSString *)accountOrID;
+        if (imb_is_imessage_service_name([aid UTF8String])) {
+            return YES;
+        }
+        if (acctCtrl && [acctCtrl respondsToSelector:@selector(accounts)]) {
+            NSArray *accounts = [acctCtrl accounts];
+            if ([accounts isKindOfClass:[NSArray class]]) {
+                for (id acct in accounts) {
+                    if ([acct respondsToSelector:@selector(accountID)] &&
+                        [[acct accountID] isEqualToString:aid]) {
+                        return IsIMessageServiceObject(acct);
+                    }
+                }
+            }
+        }
+        return NO;
+    }
+    return IsIMessageServiceObject(accountOrID);
+}
+
+static id (*orig_IMDAccountController_sessionForAccount)(id, SEL, id) = NULL;
+static id (*orig_IMDAccountController_anySessionForServiceName)(id, SEL, id) = NULL;
+static BOOL (*orig_IMDAccountController_isAccountActive)(id, SEL, id) = NULL;
+
+static id hook_IMDAccountController_sessionForAccount(id self, SEL _cmd, id accountID) {
+    id orig = orig_IMDAccountController_sessionForAccount
+        ? orig_IMDAccountController_sessionForAccount(self, _cmd, accountID) : nil;
+    if (orig) {
+        HookServiceSessionClassIfNeeded(object_getClass(orig));
+        return orig;
+    }
+    if (!gInSessionLookup && IsBridgeEnabledNow() && IsIMessageAccountIdentifier(self, accountID)) {
+        id found = FindActiveIMessageSession();
+        if (found) {
+            return found;
+        }
+    }
+    return nil;
+}
+
+static id hook_IMDAccountController_anySessionForServiceName(id self, SEL _cmd, id serviceName) {
+    id orig = orig_IMDAccountController_anySessionForServiceName
+        ? orig_IMDAccountController_anySessionForServiceName(self, _cmd, serviceName) : nil;
+    if (orig) {
+        HookServiceSessionClassIfNeeded(object_getClass(orig));
+        return orig;
+    }
+    if (!gInSessionLookup && IsBridgeEnabledNow() &&
+        (!serviceName || ([serviceName isKindOfClass:[NSString class]] &&
+                          imb_is_imessage_service_name([(NSString *)serviceName UTF8String])))) {
+        id found = FindActiveIMessageSession();
+        if (found) {
+            return found;
+        }
+    }
+    return nil;
+}
+
+static BOOL hook_IMDAccountController_isAccountActive(id self, SEL _cmd, id accountID) {
+    BOOL orig = orig_IMDAccountController_isAccountActive
+        ? orig_IMDAccountController_isAccountActive(self, _cmd, accountID) : NO;
+    if (orig) return YES;
+    if (IsBridgeEnabledNow() && IsIMessageAccountIdentifier(self, accountID)) {
+        return YES;
+    }
+    return NO;
+}
+
+static id FindActiveIMessageSessionInternal(void) {
     static BOOL sLoggedFirstDiscovery = NO;
     if (gActiveSession) {
         HookServiceSessionClassIfNeeded(object_getClass(gActiveSession));
@@ -1987,6 +2202,14 @@ static id FindActiveIMessageSession(void) {
 
     MsgHookLog([NSString stringWithFormat:@"FindActiveIMessageSession: STILL NIL (%@)", diag]);
     return nil;
+}
+
+static id FindActiveIMessageSession(void) {
+    BOOL prev = gInSessionLookup;
+    gInSessionLookup = YES;
+    id sess = FindActiveIMessageSessionInternal();
+    gInSessionLookup = prev;
+    return sess;
 }
 
 static void InjectFZMessageOnMainThread(const imb_fz_message_spec_t *specCopy) {
@@ -2150,6 +2373,10 @@ static void IMBridgeIMInit(void) {
     notify_register_dispatch(kNotifyStart, &gStartWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
         gBridgeEnabled = YES;
+        if (!gIsMobileSMS) {
+            HookAllLoadedSessionSubclasses();
+            (void)FindActiveIMessageSession();
+        }
     });
     notify_register_dispatch(kNotifyStop, &gStopWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
@@ -2249,6 +2476,10 @@ static void IMBridgeIMInit(void) {
                              (IMP)hook_IMChat_canSendMessage, (IMP *)&orig_IMChat_canSendMessage);
         InstallHookIfPresent(imChatCls, NSSelectorFromString(@"canSendTransfer:"),
                              (IMP)hook_IMChat_canSendTransfer, (IMP *)&orig_IMChat_canSendTransfer);
+        if (isMobileSMS) {
+            InstallHookIfPresent(imChatCls, NSSelectorFromString(@"sendMessage:"),
+                                 (IMP)hook_IMChat_sendMessage, (IMP *)&orig_IMChat_sendMessage);
+        }
     }
 
     if (isMobileSMS) {
@@ -2427,6 +2658,16 @@ static void IMBridgeIMInit(void) {
                                  (IMP)hook_IMDAccount_setRegistrationStatus, (IMP *)&orig_IMDAccount_setRegistrationStatus);
         }
 
+        Class imdAcctCtrlCls = objc_getClass("IMDAccountController");
+        if (imdAcctCtrlCls) {
+            InstallHookIfPresent(imdAcctCtrlCls, NSSelectorFromString(@"sessionForAccount:"),
+                                 (IMP)hook_IMDAccountController_sessionForAccount, (IMP *)&orig_IMDAccountController_sessionForAccount);
+            InstallHookIfPresent(imdAcctCtrlCls, NSSelectorFromString(@"anySessionForServiceName:"),
+                                 (IMP)hook_IMDAccountController_anySessionForServiceName, (IMP *)&orig_IMDAccountController_anySessionForServiceName);
+            InstallHookIfPresent(imdAcctCtrlCls, NSSelectorFromString(@"isAccountActive:"),
+                                 (IMP)hook_IMDAccountController_isAccountActive, (IMP *)&orig_IMDAccountController_isAccountActive);
+        }
+
         HookAllLoadedSessionSubclasses();
         Class sessionCls = objc_getClass("IMDServiceSession");
         if (sessionCls) {
@@ -2450,6 +2691,13 @@ static void IMBridgeIMInit(void) {
             }
             HookAllLoadedSessionSubclasses();
         }];
+
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            HookAllLoadedSessionSubclasses();
+            if (IsBridgeEnabledNow()) {
+                (void)FindActiveIMessageSession();
+            }
+        });
 
         pthread_t tid;
         pthread_attr_t attr;

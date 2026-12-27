@@ -57,7 +57,10 @@ static void (*orig_SBApplicationIcon_launchFromLocation)(id, SEL, int) = NULL;
 static void (*orig_SBApplicationIcon_launchFromLocationContext)(id, SEL, int, id) = NULL;
 static id (*orig_SBApplicationIcon_badgeNumberOrString)(id, SEL) = NULL;
 static BOOL (*orig_SBApplicationIcon_allowsUninstall)(id, SEL) = NULL;
+static BOOL (*orig_SBLeafIcon_allowsUninstall)(id, SEL) = NULL;
 static BOOL (*orig_SBIcon_allowsUninstall)(id, SEL) = NULL;
+static BOOL (*orig_SBApplication_iconAllowsUninstall)(id, SEL, id) = NULL;
+static void (*orig_SBIconView_updateCloseBoxAnimated)(id, SEL, BOOL) = NULL;
 static void (*orig_SBAlertItemsController_activateAlertItem)(id, SEL, id) = NULL;
 static void (*orig_SBIconController_iconTapped)(id, SEL, id) = NULL;
 static void (*orig_SBIconController_launchIcon)(id, SEL, id) = NULL;
@@ -1023,6 +1026,43 @@ static BOOL hook_SBIcon_allowsUninstall(id self, SEL _cmd) {
     return orig_SBIcon_allowsUninstall
         ? orig_SBIcon_allowsUninstall(self, _cmd)
         : YES;
+}
+
+static BOOL hook_SBLeafIcon_allowsUninstall(id self, SEL _cmd) {
+    if (IsBridgeIcon(self)) {
+        return NO;
+    }
+    return orig_SBLeafIcon_allowsUninstall
+        ? orig_SBLeafIcon_allowsUninstall(self, _cmd)
+        : YES;
+}
+
+static BOOL hook_SBApplication_iconAllowsUninstall(id self, SEL _cmd, id icon) {
+    if (IsBridgeApplication(self) || IsBridgeIcon(icon)) {
+        return NO;
+    }
+    return orig_SBApplication_iconAllowsUninstall
+        ? orig_SBApplication_iconAllowsUninstall(self, _cmd, icon)
+        : YES;
+}
+
+static void hook_SBIconView_updateCloseBoxAnimated(id self, SEL _cmd, BOOL animated) {
+    if (orig_SBIconView_updateCloseBoxAnimated) {
+        orig_SBIconView_updateCloseBoxAnimated(self, _cmd, animated);
+    }
+    id icon = [self respondsToSelector:@selector(icon)] ? [self icon] : nil;
+    if (IsBridgeIcon(icon)) {
+        Ivar cbIvar = class_getInstanceVariable(object_getClass(self), "_closeBox");
+        if (cbIvar) {
+            id cbObj = object_getIvar(self, cbIvar);
+            if ([cbObj isKindOfClass:[UIView class]]) {
+                UIView *cbView = (UIView *)cbObj;
+                cbView.hidden = YES;
+                cbView.userInteractionEnabled = NO;
+                cbView.alpha = 0.0f;
+            }
+        }
+    }
 }
 
 static void ExtractAlertItemText(id item, NSString **outHeader, NSString **outMessage) {
@@ -2493,6 +2533,17 @@ static void IMBridgeSpringBoardInit(void) {
                              (IMP)hook_SBIcon_allowsUninstall, (IMP *)&orig_SBIcon_allowsUninstall);
     }
 
+    Class leafIconClass = objc_getClass("SBLeafIcon");
+    if (leafIconClass) {
+        Method mLeafAllows = class_getInstanceMethod(leafIconClass, allowsUninstallSel);
+        Class leafSuper = class_getSuperclass(leafIconClass);
+        Method mLeafSuperAllows = leafSuper ? class_getInstanceMethod(leafSuper, allowsUninstallSel) : NULL;
+        if (mLeafAllows && mLeafAllows != mLeafSuperAllows) {
+            MSHookMessageEx(leafIconClass, allowsUninstallSel,
+                            (IMP)hook_SBLeafIcon_allowsUninstall, (IMP *)&orig_SBLeafIcon_allowsUninstall);
+        }
+    }
+
     Class iconClass = objc_getClass("SBApplicationIcon");
     if (iconClass) {
         InstallHookIfPresent(iconClass, @selector(generateIconImage:),
@@ -2510,6 +2561,18 @@ static void IMBridgeSpringBoardInit(void) {
             MSHookMessageEx(iconClass, allowsUninstallSel,
                             (IMP)hook_SBApplicationIcon_allowsUninstall, (IMP *)&orig_SBApplicationIcon_allowsUninstall);
         }
+    }
+
+    Class sbAppClass = objc_getClass("SBApplication");
+    if (sbAppClass) {
+        InstallHookIfPresent(sbAppClass, NSSelectorFromString(@"iconAllowsUninstall:"),
+                             (IMP)hook_SBApplication_iconAllowsUninstall, (IMP *)&orig_SBApplication_iconAllowsUninstall);
+    }
+
+    Class sbIconViewClass = objc_getClass("SBIconView");
+    if (sbIconViewClass) {
+        InstallHookIfPresent(sbIconViewClass, NSSelectorFromString(@"_updateCloseBoxAnimated:"),
+                             (IMP)hook_SBIconView_updateCloseBoxAnimated, (IMP *)&orig_SBIconView_updateCloseBoxAnimated);
     }
 
     Class alertCtrlClass = objc_getClass("SBAlertItemsController");

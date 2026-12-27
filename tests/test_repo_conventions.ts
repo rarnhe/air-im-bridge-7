@@ -357,6 +357,10 @@ function assertProtocolAlignment(): void {
   assert.ok(msgM.includes('registrationAlertInfo'));
   assert.ok(msgM.includes('registrationError'));
   assert.ok(msgM.includes('setRegistrationStatus:error:alertInfo:'));
+  assert.ok(msgM.includes('notifyDidSendMessageID:'));
+  assert.ok(msgM.includes('didReceiveMessageDeliveryReceiptForMessageID:date:'));
+  assert.ok(msgM.includes('isAccountActive:'));
+  assert.ok(msgM.includes('processMessageForSending:toChat:style:completionBlock:'));
 
   for (const iconName of [
     'Icon-76@2x.png',
@@ -388,6 +392,11 @@ function assertProtocolAlignment(): void {
   assert.ok(tweakM.includes('SBDefaultBannerTextView'));
   assert.ok(tweakM.includes('SBDefaultBannerView'));
   assert.ok(tweakM.includes('allowsUninstall'));
+  assert.ok(tweakM.includes('SBLeafIcon'));
+  assert.ok(tweakM.includes('SBApplication'));
+  assert.ok(tweakM.includes('iconAllowsUninstall:'));
+  assert.ok(tweakM.includes('SBIconView'));
+  assert.ok(tweakM.includes('_updateCloseBoxAnimated:'));
   assert.ok(tweakM.includes('SBAlertItemsController'));
   assert.ok(tweakM.includes('imb_should_suppress_imessage_alert'));
   assert.ok(tweakM.includes('banner.plist'));
