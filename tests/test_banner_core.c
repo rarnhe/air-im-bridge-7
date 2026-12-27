@@ -114,7 +114,7 @@ static void test_sequential_queue_hello_ni_chenggong(void) {
     assert(imb_banner_queue_init(&q) == true);
 
     const char *seq[3] = {"hello", "你", "成功"};
-    int added = imb_banner_queue_enqueue_sequence(&q, "bot@local", seq, 3, 1200.0);
+    int added = imb_banner_queue_enqueue_sequence(&q, "com.apple.mobilesms-banner", seq, 3, 1200.0);
     assert(added == 3);
     assert(imb_banner_queue_pending_count(&q) == 3);
 
@@ -215,7 +215,7 @@ static void test_remap_top_frame_to_bottom(void) {
     assert(approx_eq(imb_banner_remap_top_frame_to_bottom(remapped_kb_l, landscape, &cfg).y, 324.0));
 }
 
-static void test_top_offset_and_icon_alternation(void) {
+static void test_top_offset_and_centered_text_rect(void) {
     imb_banner_config_t cfg;
     imb_banner_config_init(&cfg);
     imb_size_t portrait = {768.0, 1024.0};
@@ -255,19 +255,26 @@ static void test_top_offset_and_icon_alternation(void) {
     cfg.top_offset = 2000.0;
     assert(approx_eq(imb_banner_compute_shown_y(portrait, 68.0, &cfg), 956.0));
 
-    /* Strict alternating icon state machine */
-    uint64_t seq = 0;
-    assert(imb_banner_next_icon_is_on(&seq) == false);
-    assert(imb_banner_next_icon_is_on(&seq) == true);
-    assert(imb_banner_next_icon_is_on(&seq) == false);
-    assert(imb_banner_next_icon_is_on(&seq) == true);
-    assert(seq == 4);
+    /* Centered text rect when show_title == false vs show_title == true */
+    imb_size_t b_size = {560.0, 68.0};
+    imb_rect_t no_title_rect = imb_banner_compute_centered_text_rect(b_size, 24.0, 16.0, false);
+    assert(approx_eq(no_title_rect.x, 16.0));
+    assert(approx_eq(no_title_rect.width, 528.0));
+    assert(approx_eq(no_title_rect.height, 24.0));
+    assert(approx_eq(no_title_rect.y, 22.0)); /* (68 - 24) / 2 */
+
+    imb_rect_t with_title_rect = imb_banner_compute_centered_text_rect(b_size, 24.0, 16.0, true);
+    assert(approx_eq(with_title_rect.x, 16.0));
+    assert(approx_eq(with_title_rect.y, 0.0));
+    assert(approx_eq(with_title_rect.width, 528.0));
+    assert(approx_eq(with_title_rect.height, 68.0));
 }
 
-static void test_app_name_matching(void) {
+static void test_app_name_and_multi_app_store(void) {
     imb_banner_config_t cfg;
     imb_banner_config_init(&cfg);
     assert(strcmp(cfg.app_name, "com.apple.MobileSMS") == 0);
+    assert(cfg.show_title == false);
 
     assert(imb_banner_matches_app(&cfg, "com.apple.MobileSMS") == true);
     assert(imb_banner_matches_app(&cfg, "com.apple.mobilesms") == true);
@@ -281,11 +288,30 @@ static void test_app_name_matching(void) {
     snprintf(cfg.app_name, sizeof(cfg.app_name), "*");
     assert(imb_banner_matches_app(&cfg, "com.apple.mobilemail") == true);
 
-    /* Comma-separated list */
-    snprintf(cfg.app_name, sizeof(cfg.app_name), "com.apple.MobileSMS, com.local.imbridge.bulletin");
-    assert(imb_banner_matches_app(&cfg, "com.apple.MobileSMS") == true);
-    assert(imb_banner_matches_app(&cfg, "com.local.imbridge.bulletin") == true);
-    assert(imb_banner_matches_app(&cfg, "com.apple.mobilemail") == false);
+    /* Multi-app store lookup + unconfigured app passthrough */
+    imb_banner_store_t store;
+    imb_banner_store_init_defaults(&store);
+    assert(store.count == 2);
+
+    const imb_banner_app_rule_t *sms = imb_banner_store_find(&store, "com.apple.mobilesms");
+    assert(sms != NULL);
+    assert(approx_eq(sms->top_offset, 900.0));
+    assert(sms->show_title == false);
+    assert(approx_eq(sms->font_size, 15.0));
+
+    const imb_banner_app_rule_t *photos = imb_banner_store_find(&store, "com.apple.mobileslideshow");
+    assert(photos != NULL);
+    assert(approx_eq(photos->top_offset, 700.0));
+    assert(photos->show_title == true);
+    assert(approx_eq(photos->font_size, 13.0));
+
+    assert(imb_banner_store_find(&store, "com.apple.mobilemail") == NULL);
+
+    imb_banner_config_apply_rule(&cfg, photos);
+    assert(strcmp(cfg.app_name, "com.apple.mobileslideshow") == 0);
+    assert(approx_eq(cfg.top_offset, 700.0));
+    assert(cfg.show_title == true);
+    assert(approx_eq(cfg.font_size, 13.0));
 }
 
 int main(void) {
@@ -295,8 +321,8 @@ int main(void) {
     test_swipe_down_gesture_threshold();
     test_sequential_queue_hello_ni_chenggong();
     test_remap_top_frame_to_bottom();
-    test_top_offset_and_icon_alternation();
-    test_app_name_matching();
+    test_top_offset_and_centered_text_rect();
+    test_app_name_and_multi_app_store();
     printf("[PASS] test_banner_core: all assertions passed.\n");
     return 0;
 }

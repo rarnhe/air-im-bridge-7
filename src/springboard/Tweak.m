@@ -110,11 +110,9 @@ static void (*orig_SBBannerController_dismissBannerWithAnimation)(id, SEL, BOOL,
 static void (*orig_SBBannerController_tearDownViewWithReason)(id, SEL, long long) = NULL;
 static void (*orig_SBBannerController_handleBannerPanGesture)(id, SEL, id) = NULL;
 
+static imb_banner_store_t gBannerStore;
 static BOOL gBannerPlistLoadedOnce = NO;
 static time_t gBannerPlistMtime = 0;
-static uint64_t gBannerIconSequence = 0;
-static char kBannerIconIsOnAssocKey = 0;
-static char kBannerMatchesAppAssocKey = 0;
 static BOOL gActiveBannerMatchesApp = NO;
 
 static void (*orig_SBDefaultBannerTextView_setPrimaryText)(id, SEL, id) = NULL;
@@ -161,11 +159,48 @@ static NSString *GetBannerPlistPath(void) {
     return [GetBridgeDirPath() stringByAppendingPathComponent:@"banner.plist"];
 }
 
+static void ParseBannerRuleDictInto(NSDictionary *entry, NSString *appName, imb_banner_app_rule_t *rule) {
+    if (!entry || !rule) return;
+    memset(rule, 0, sizeof(*rule));
+    snprintf(rule->app_name, sizeof(rule->app_name), "%s", [appName UTF8String] ?: "");
+    rule->top_offset = IMB_BANNER_DEFAULT_TOP_OFFSET;
+    rule->show_title = IMB_BANNER_DEFAULT_SHOW_TITLE;
+    rule->font_size = IMB_BANNER_DEFAULT_FONT_SIZE;
+    rule->font_name[0] = '\0';
+    rule->title_font_size = IMB_BANNER_DEFAULT_TITLE_FONT_SIZE;
+
+    id topVal = entry[@"top_offset"];
+    if ([topVal respondsToSelector:@selector(doubleValue)]) {
+        rule->top_offset = [topVal doubleValue];
+    }
+    id titleVal = entry[@"title"];
+    if ([titleVal respondsToSelector:@selector(boolValue)]) {
+        rule->show_title = [titleVal boolValue] ? true : false;
+    } else if ([titleVal respondsToSelector:@selector(doubleValue)]) {
+        rule->show_title = ([titleVal doubleValue] != 0.0);
+    }
+    id fontSize = entry[@"font_size"];
+    if ([fontSize respondsToSelector:@selector(doubleValue)]) {
+        rule->font_size = [fontSize doubleValue];
+    }
+    id titleFontSize = entry[@"title_font_size"];
+    if ([titleFontSize respondsToSelector:@selector(doubleValue)]) {
+        rule->title_font_size = [titleFontSize doubleValue];
+    }
+    id fontName = entry[@"font_name"];
+    if ([fontName isKindOfClass:[NSString class]]) {
+        snprintf(rule->font_name, sizeof(rule->font_name), "%s", [(NSString *)fontName UTF8String] ?: "");
+    } else if ([fontName respondsToSelector:@selector(stringValue)]) {
+        snprintf(rule->font_name, sizeof(rule->font_name), "%s", [[fontName stringValue] UTF8String] ?: "");
+    }
+}
+
 static void ReloadBannerConfigFromDiskIfChanged(void) {
     NSString *plistPath = GetBannerPlistPath();
     struct stat st;
     if (stat([plistPath UTF8String], &st) != 0) {
         if (gBannerPlistLoadedOnce) {
+            imb_banner_store_init_defaults(&gBannerStore);
             double kb = gBannerConfig.keyboard_height;
             imb_banner_config_init(&gBannerConfig);
             gBannerConfig.keyboard_height = kb;
@@ -177,49 +212,35 @@ static void ReloadBannerConfigFromDiskIfChanged(void) {
     if (gBannerPlistLoadedOnce && st.st_mtime == gBannerPlistMtime) {
         return;
     }
-    double kb = gBannerConfig.keyboard_height;
-    imb_banner_config_init(&gBannerConfig);
-    gBannerConfig.keyboard_height = kb;
+
+    imb_banner_store_t newStore;
+    memset(&newStore, 0, sizeof(newStore));
 
     NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
     if ([dict isKindOfClass:[NSDictionary class]]) {
-        id appName = dict[@"app_name"];
-        if ([appName isKindOfClass:[NSString class]]) {
-            snprintf(gBannerConfig.app_name,
-                     sizeof(gBannerConfig.app_name),
-                     "%s",
-                     [(NSString *)appName UTF8String] ?: "");
-        } else if ([appName respondsToSelector:@selector(stringValue)]) {
-            snprintf(gBannerConfig.app_name,
-                     sizeof(gBannerConfig.app_name),
-                     "%s",
-                     [[appName stringValue] UTF8String] ?: "");
+        BOOL hasNestedApps = NO;
+        for (id key in dict) {
+            id val = dict[key];
+            if ([key isKindOfClass:[NSString class]] && [val isKindOfClass:[NSDictionary class]]) {
+                hasNestedApps = YES;
+                if (newStore.count < IMB_BANNER_MAX_APPS) {
+                    ParseBannerRuleDictInto((NSDictionary *)val, (NSString *)key, &newStore.rules[newStore.count]);
+                    if (newStore.rules[newStore.count].app_name[0] != '\0') {
+                        newStore.count++;
+                    }
+                }
+            }
         }
-        id topVal = dict[@"top_offset"];
-        if ([topVal respondsToSelector:@selector(doubleValue)]) {
-            gBannerConfig.top_offset = [topVal doubleValue];
-        }
-        id fontName = dict[@"font_name"];
-        if ([fontName isKindOfClass:[NSString class]]) {
-            snprintf(gBannerConfig.font_name,
-                     sizeof(gBannerConfig.font_name),
-                     "%s",
-                     [(NSString *)fontName UTF8String] ?: "");
-        } else if ([fontName respondsToSelector:@selector(stringValue)]) {
-            snprintf(gBannerConfig.font_name,
-                     sizeof(gBannerConfig.font_name),
-                     "%s",
-                     [[fontName stringValue] UTF8String] ?: "");
-        }
-        id fontSize = dict[@"font_size"];
-        if ([fontSize respondsToSelector:@selector(doubleValue)]) {
-            gBannerConfig.font_size = [fontSize doubleValue];
-        }
-        id titleFontSize = dict[@"title_font_size"];
-        if ([titleFontSize respondsToSelector:@selector(doubleValue)]) {
-            gBannerConfig.title_font_size = [titleFontSize doubleValue];
+        if (!hasNestedApps && [dict[@"app_name"] isKindOfClass:[NSString class]]) {
+            ParseBannerRuleDictInto(dict, (NSString *)dict[@"app_name"], &newStore.rules[0]);
+            newStore.count = 1;
         }
     }
+
+    if (newStore.count == 0) {
+        imb_banner_store_init_defaults(&newStore);
+    }
+    gBannerStore = newStore;
     gBannerPlistLoadedOnce = YES;
     gBannerPlistMtime = st.st_mtime;
 }
@@ -274,20 +295,16 @@ static NSString *ExtractSectionIDFromBannerContext(id context) {
 
 static BOOL IsBannerContextMatchingApp(id context) {
     ReloadBannerConfigFromDiskIfChanged();
-    if (gBannerConfig.app_name[0] == '\0' || strcmp(gBannerConfig.app_name, "*") == 0) {
-        return YES;
-    }
     if (!context) {
         return gActiveBannerMatchesApp;
     }
-    NSNumber *cached = objc_getAssociatedObject(context, &kBannerMatchesAppAssocKey);
-    if (cached) {
-        return [cached boolValue];
-    }
     NSString *secID = ExtractSectionIDFromBannerContext(context);
-    BOOL match = imb_banner_matches_app(&gBannerConfig, [secID UTF8String]) ? YES : NO;
-    objc_setAssociatedObject(context, &kBannerMatchesAppAssocKey, @(match), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return match;
+    const imb_banner_app_rule_t *rule = imb_banner_store_find(&gBannerStore, [secID UTF8String]);
+    if (!rule) {
+        return NO;
+    }
+    imb_banner_config_apply_rule(&gBannerConfig, rule);
+    return YES;
 }
 
 static id FindBannerContextInViewHierarchy(UIView *view) {
@@ -308,9 +325,6 @@ static id FindBannerContextInViewHierarchy(UIView *view) {
 
 static BOOL IsBannerViewMatchingApp(UIView *view) {
     ReloadBannerConfigFromDiskIfChanged();
-    if (gBannerConfig.app_name[0] == '\0' || strcmp(gBannerConfig.app_name, "*") == 0) {
-        return YES;
-    }
     id ctx = FindBannerContextInViewHierarchy(view);
     if (ctx) {
         return IsBannerContextMatchingApp(ctx);
@@ -654,7 +668,7 @@ static void EnsureDaemonRunning(void) {
 /* ==================== Sequential Queue & Direct Bulletin Delivery ==================== */
 
 static void PresentSystemBannerDirect(NSString *title, NSString *message) {
-    NSString *safeTitle = (title && title.length > 0) ? title : @"bot@local";
+    NSString *safeTitle = (title && title.length > 0) ? title : @"com.apple.mobilesms-banner";
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
     if (safeMsg.length == 0) return;
 
@@ -814,7 +828,7 @@ static void PumpNextQueuedBanner(void) {
     uint64_t now = CurrentTimeMs();
     imb_banner_item_t nextItem;
     if (imb_banner_queue_on_ready_to_present(&gBannerQueue, now, &nextItem)) {
-        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"bot@local";
+        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"com.apple.mobilesms-banner";
         NSString *msg = [NSString stringWithUTF8String:nextItem.message] ?: @"";
         TweakAppendLog([NSString stringWithFormat:@"Presenting queued bottom banner: %@", msg]);
         PresentSystemBannerDirect(title, msg);
@@ -832,7 +846,7 @@ static void PumpNextQueuedBanner(void) {
 
 static void EnqueueSequentialMessages(NSString *title, NSArray *messages, double intervalMs) {
     if (!messages || messages.count == 0) return;
-    const char *cTitle = [title UTF8String] ?: "bot@local";
+    const char *cTitle = [title UTF8String] ?: "com.apple.mobilesms-banner";
     for (id obj in messages) {
         if (![obj isKindOfClass:[NSString class]]) continue;
         NSString *s = (NSString *)obj;
@@ -1989,13 +2003,30 @@ static void ApplyFallbackFontToLabelTree(UIView *root) {
 
 static void ApplyCustomFontsToDefaultBannerTextView(UIView *textView) {
     if (!textView || !IsBannerViewMatchingApp(textView)) return;
-    if (!ShouldCustomizeBannerFont()) {
-        return;
+
+    Ivar relIvar = class_getInstanceVariable(object_getClass(textView), "_relevanceDateLabel");
+    if (relIvar) {
+        id relObj = object_getIvar(textView, relIvar);
+        if ([relObj isKindOfClass:[UIView class]]) {
+            ((UIView *)relObj).hidden = gBannerConfig.show_title ? NO : YES;
+        }
     }
-    ApplyCustomFontToAttributedIvar(textView, "_primaryTextAttributedString", YES, 16.0f);
-    ApplyCustomFontToAttributedIvar(textView, "_primaryTextAttributedStringComponent", YES, 16.0f);
-    ApplyCustomFontToAttributedIvar(textView, "_secondaryTextAttributedString", NO, 15.0f);
-    ApplyFallbackFontToLabelTree(textView);
+
+    if (!gBannerConfig.show_title) {
+        Ivar pIvar = class_getInstanceVariable(object_getClass(textView), "_primaryTextAttributedString");
+        if (pIvar) RetainSwapObjectIvar(textView, pIvar, nil);
+        Ivar pcIvar = class_getInstanceVariable(object_getClass(textView), "_primaryTextAttributedStringComponent");
+        if (pcIvar) RetainSwapObjectIvar(textView, pcIvar, nil);
+    }
+
+    if (ShouldCustomizeBannerFont()) {
+        if (gBannerConfig.show_title) {
+            ApplyCustomFontToAttributedIvar(textView, "_primaryTextAttributedString", YES, 16.0f);
+            ApplyCustomFontToAttributedIvar(textView, "_primaryTextAttributedStringComponent", YES, 16.0f);
+        }
+        ApplyCustomFontToAttributedIvar(textView, "_secondaryTextAttributedString", NO, 15.0f);
+        ApplyFallbackFontToLabelTree(textView);
+    }
     [textView setNeedsDisplay];
 }
 
@@ -2021,6 +2052,9 @@ static void hook_SBDefaultBannerTextView_setSecondaryTextItalic(id self, SEL _cm
 }
 
 static id hook_SBDefaultBannerTextView_primaryAttributedString(id self, SEL _cmd) {
+    if (IsBannerViewMatchingApp((UIView *)self) && !gBannerConfig.show_title) {
+        return nil;
+    }
     id orig = orig_SBDefaultBannerTextView_primaryAttributedString
         ? orig_SBDefaultBannerTextView_primaryAttributedString(self, _cmd)
         : nil;
@@ -2040,57 +2074,7 @@ static void hook_SBDefaultBannerTextView_layoutSubviews(id self, SEL _cmd) {
     ApplyCustomFontsToDefaultBannerTextView((UIView *)self);
 }
 
-static UIImage *gCachedBannerIconOff = nil;
-static CGSize gCachedBannerIconOffSize = { 0.0f, 0.0f };
-static UIImage *gCachedBannerIconOn = nil;
-static CGSize gCachedBannerIconOnSize = { 0.0f, 0.0f };
-
-static UIImage *LoadBannerSmallIconImage(BOOL isOn, CGSize targetSize) {
-    CGSize sz = (targetSize.width > 0.0f && targetSize.height > 0.0f)
-        ? targetSize
-        : CGSizeMake(20.0f, 20.0f);
-
-    if (isOn && gCachedBannerIconOn && CGSizeEqualToSize(gCachedBannerIconOnSize, sz)) {
-        return gCachedBannerIconOn;
-    }
-    if (!isOn && gCachedBannerIconOff && CGSizeEqualToSize(gCachedBannerIconOffSize, sz)) {
-        return gCachedBannerIconOff;
-    }
-
-    NSArray *candidates = isOn
-        ? @[@"Icon-On-Small-40@2x.png", @"Icon-On-Small-40.png", @"Icon-On-76@2x.png", @"Icon-On-60@2x.png", @"Icon-On-76.png"]
-        : @[@"Icon-Small-40@2x.png", @"Icon-Small-40.png", @"Icon-76@2x.png", @"Icon-60@2x.png", @"Icon-76.png"];
-    NSString *bundlePath = ResolveBridgeAppBundlePath(nil);
-    UIImage *srcImg = nil;
-    for (NSString *name in candidates) {
-        NSString *fullPath = [bundlePath stringByAppendingPathComponent:name];
-        srcImg = [UIImage imageWithContentsOfFile:fullPath];
-        if (!srcImg && ![bundlePath isEqualToString:kAppBundlePath]) {
-            srcImg = [UIImage imageWithContentsOfFile:[kAppBundlePath stringByAppendingPathComponent:name]];
-        }
-        if (srcImg) break;
-    }
-    if (!srcImg) return nil;
-
-    UIGraphicsBeginImageContextWithOptions(sz, NO, 0.0f);
-    CGRect rect = CGRectMake(0.0f, 0.0f, sz.width, sz.height);
-    [[UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:(sz.width * 0.22f)] addClip];
-    [srcImg drawInRect:rect];
-    UIImage *scaled = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    UIImage *result = scaled ?: srcImg;
-
-    if (isOn) {
-        gCachedBannerIconOn = result;
-        gCachedBannerIconOnSize = sz;
-    } else {
-        gCachedBannerIconOff = result;
-        gCachedBannerIconOffSize = sz;
-    }
-    return result;
-}
-
-static void ApplyAlternatingIconToDefaultBannerView(UIView *bannerView, id context) {
+static void ApplyNoIconAndTextLayoutToDefaultBannerView(UIView *bannerView, id context) {
     if (!bannerView) return;
     id ctx = context;
     if (!ctx) {
@@ -2108,29 +2092,15 @@ static void ApplyAlternatingIconToDefaultBannerView(UIView *bannerView, id conte
         return;
     }
 
-    id assocTarget = ctx ?: bannerView;
-    NSNumber *cached = objc_getAssociatedObject(assocTarget, &kBannerIconIsOnAssocKey);
-    if (!cached) {
-        BOOL isOn = imb_banner_next_icon_is_on(&gBannerIconSequence) ? YES : NO;
-        cached = @(isOn);
-        objc_setAssociatedObject(assocTarget, &kBannerIconIsOnAssocKey, cached, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    BOOL isOn = [cached boolValue];
-
+    /* Completely remove notification icon for matched apps */
     Ivar iconIvar = class_getInstanceVariable(object_getClass(bannerView), "_iconImageView");
     if (iconIvar) {
         id iconObj = object_getIvar(bannerView, iconIvar);
         if ([iconObj isKindOfClass:[UIImageView class]]) {
             UIImageView *iconView = (UIImageView *)iconObj;
-            CGSize sz = iconView.bounds.size;
-            if ((sz.width <= 0.0f || sz.height <= 0.0f) && iconView.image) {
-                sz = iconView.image.size;
-            }
-            UIImage *bannerIcon = LoadBannerSmallIconImage(isOn, sz);
-            if (bannerIcon && iconView.image != bannerIcon) {
-                iconView.image = bannerIcon;
-                iconView.contentMode = UIViewContentModeScaleAspectFit;
-            }
+            iconView.hidden = YES;
+            iconView.image = nil;
+            iconView.frame = CGRectZero;
         }
     }
 
@@ -2138,7 +2108,42 @@ static void ApplyAlternatingIconToDefaultBannerView(UIView *bannerView, id conte
     if (tvIvar) {
         id tvObj = object_getIvar(bannerView, tvIvar);
         if ([tvObj isKindOfClass:[UIView class]]) {
-            ApplyCustomFontsToDefaultBannerTextView((UIView *)tvObj);
+            UIView *textView = (UIView *)tvObj;
+            ApplyCustomFontsToDefaultBannerTextView(textView);
+
+            CGRect bBounds = bannerView.bounds;
+            if (bBounds.size.width > 0.0f && bBounds.size.height > 0.0f) {
+                double contentH = (double)bBounds.size.height;
+                if (!gBannerConfig.show_title) {
+                    Ivar secIvar = class_getInstanceVariable(object_getClass(textView), "_secondaryTextAttributedString");
+                    id secAttr = secIvar ? object_getIvar(textView, secIvar) : nil;
+                    double availW = (double)bBounds.size.width - 32.0;
+                    if (availW < 40.0) availW = (double)bBounds.size.width;
+                    if ([secAttr isKindOfClass:[NSAttributedString class]] && [(NSAttributedString *)secAttr length] > 0) {
+                        CGRect measured = [(NSAttributedString *)secAttr
+                            boundingRectWithSize:CGSizeMake((CGFloat)availW, bBounds.size.height)
+                                         options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading)
+                                         context:nil];
+                        contentH = ceil((double)measured.size.height) + 6.0;
+                    } else {
+                        double fs = (gBannerConfig.font_size > 0.0) ? gBannerConfig.font_size : 15.0;
+                        contentH = fs * 1.35 + 6.0;
+                    }
+                }
+                imb_rect_t targetRect = imb_banner_compute_centered_text_rect(
+                    (imb_size_t){ (double)bBounds.size.width, (double)bBounds.size.height },
+                    contentH,
+                    16.0,
+                    gBannerConfig.show_title);
+                CGRect desiredFrame = CGRectMake((CGFloat)targetRect.x,
+                                                 (CGFloat)targetRect.y,
+                                                 (CGFloat)targetRect.width,
+                                                 (CGFloat)targetRect.height);
+                if (!CGRectEqualToRect(textView.frame, desiredFrame)) {
+                    textView.frame = desiredFrame;
+                    [textView setNeedsDisplay];
+                }
+            }
         }
     }
 }
@@ -2148,14 +2153,14 @@ static void hook_SBDefaultBannerView_didMoveToWindow(id self, SEL _cmd) {
         orig_SBDefaultBannerView_didMoveToWindow(self, _cmd);
     }
     ReloadBannerConfigFromDiskIfChanged();
-    ApplyAlternatingIconToDefaultBannerView((UIView *)self, nil);
+    ApplyNoIconAndTextLayoutToDefaultBannerView((UIView *)self, nil);
 }
 
 static void hook_SBDefaultBannerView_layoutSubviews(id self, SEL _cmd) {
     if (orig_SBDefaultBannerView_layoutSubviews) {
         orig_SBDefaultBannerView_layoutSubviews(self, _cmd);
     }
-    ApplyAlternatingIconToDefaultBannerView((UIView *)self, nil);
+    ApplyNoIconAndTextLayoutToDefaultBannerView((UIView *)self, nil);
 }
 
 /* ==================== BulletinBoard Plugin Registration ==================== */
@@ -2276,6 +2281,7 @@ static void IMBridgeSpringBoardInit(void) {
         return;
     }
 
+    imb_banner_store_init_defaults(&gBannerStore);
     imb_banner_config_init(&gBannerConfig);
     imb_banner_queue_init(&gBannerQueue);
 
@@ -2309,7 +2315,7 @@ static void IMBridgeSpringBoardInit(void) {
         unlink([plistPath UTF8String]);
         if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
 
-        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"bot@local";
+        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"com.apple.mobilesms-banner";
         double intervalMs = [payload[@"interval_ms"] respondsToSelector:@selector(doubleValue)]
             ? [payload[@"interval_ms"] doubleValue] : 1200.0;
 

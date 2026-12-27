@@ -101,6 +101,11 @@ static void AppendLogNS(NSString *msg) {
     AppendLogC([msg UTF8String]);
 }
 
+static NSString *NSUTF8Str(const char *s) {
+    if (!s || s[0] == '\0') return @"";
+    return [NSString stringWithUTF8String:s] ?: @"";
+}
+
 #pragma mark - HTTP Connection
 
 @class MBBridgeDaemon;
@@ -182,6 +187,107 @@ static void AppendLogNS(NSString *msg) {
 
 @end
 
+#pragma mark - Banner Plist Foundation Fallback
+
+static void EnsureBannerPlistReadableAsXML(mb_daemon_ctx_t *ctx) {
+    if (!ctx || ctx->banner_plist_path[0] == '\0') return;
+
+    pthread_mutex_lock(&ctx->banner_mu);
+    NSString *path = NSUTF8Str(ctx->banner_plist_path);
+    if (access(ctx->banner_plist_path, F_OK) != 0) {
+        mb_banner_store_t defaultStore;
+        mb_banner_store_init(&defaultStore);
+        if (mb_write_banner_plist(ctx->banner_plist_path, &defaultStore) == 0) {
+            AppendLogNS([NSString stringWithFormat:@"Initialized default multi-app banner.plist at %@", path]);
+        } else {
+            AppendLogNS([NSString stringWithFormat:@"Failed to initialize banner.plist at %@: %@",
+                         path, NSUTF8Str(strerror(errno))]);
+        }
+        pthread_mutex_unlock(&ctx->banner_mu);
+        return;
+    }
+
+    NSError *readErr = nil;
+    NSData *rawData = [NSData dataWithContentsOfFile:path options:0 error:&readErr];
+    if (!rawData) {
+        AppendLogNS([NSString stringWithFormat:@"Failed to read banner.plist at %@: %@",
+                     path, readErr.localizedDescription ?: @"unknown error"]);
+        pthread_mutex_unlock(&ctx->banner_mu);
+        return;
+    }
+
+    BOOL isBinaryPlist = (rawData.length >= 6 && memcmp(rawData.bytes, "bplist", 6) == 0);
+    mb_banner_store_t cStore;
+    int cParseRc = isBinaryPlist ? -1 : mb_read_banner_plist(ctx->banner_plist_path, &cStore);
+    if (!isBinaryPlist && cParseRc == 0) {
+        pthread_mutex_unlock(&ctx->banner_mu);
+        return;
+    }
+
+    NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
+    NSError *parseErr = nil;
+    id plistObj = [NSPropertyListSerialization propertyListWithData:rawData
+                                                            options:NSPropertyListImmutable
+                                                             format:&fmt
+                                                              error:&parseErr];
+    if (![plistObj isKindOfClass:[NSDictionary class]]) {
+        AppendLogNS([NSString stringWithFormat:@"Failed to parse banner.plist at %@ (%@): %@",
+                     path,
+                     isBinaryPlist ? @"bplist00" : @"xml",
+                     parseErr.localizedDescription ?: @"root is not NSDictionary"]);
+        pthread_mutex_unlock(&ctx->banner_mu);
+        return;
+    }
+
+    NSDictionary *rootDict = (NSDictionary *)plistObj;
+    mb_banner_store_t convertedStore;
+    memset(&convertedStore, 0, sizeof(convertedStore));
+
+    for (id rawKey in rootDict) {
+        if (![rawKey isKindOfClass:[NSString class]]) continue;
+        id rawVal = rootDict[rawKey];
+        if (![rawVal isKindOfClass:[NSDictionary class]]) continue;
+
+        NSString *appKey = (NSString *)rawKey;
+        NSDictionary *sub = (NSDictionary *)rawVal;
+        mb_banner_app_rule_t *rule = mb_banner_store_upsert(&convertedStore, [appKey UTF8String]);
+        if (!rule) continue;
+
+        id topObj = sub[@"top_offset"];
+        if ([topObj respondsToSelector:@selector(doubleValue)]) {
+            double v = [topObj doubleValue];
+            if (v >= 0.0) rule->top_offset = v;
+        }
+        id titleObj = sub[@"title"] ?: sub[@"show_title"];
+        if ([titleObj respondsToSelector:@selector(boolValue)]) {
+            rule->show_title = [titleObj boolValue] ? 1 : 0;
+        }
+        id sizeObj = sub[@"font_size"];
+        if ([sizeObj respondsToSelector:@selector(doubleValue)]) {
+            double v = [sizeObj doubleValue];
+            if (v >= 0.0) rule->font_size = v;
+        }
+        id fontObj = sub[@"font_name"];
+        if ([fontObj isKindOfClass:[NSString class]]) {
+            const char *fstr = [(NSString *)fontObj UTF8String];
+            if (fstr) {
+                snprintf(rule->font_name, sizeof(rule->font_name), "%s", fstr);
+            }
+        }
+    }
+
+    if (convertedStore.count > 0 && mb_write_banner_plist(ctx->banner_plist_path, &convertedStore) == 0) {
+        AppendLogNS([NSString stringWithFormat:@"Converted %@ banner.plist (%lu app rules) to standard XML at %@",
+                     isBinaryPlist ? @"binary (bplist00)" : @"Foundation",
+                     (unsigned long)convertedStore.count,
+                     path]);
+    } else {
+        AppendLogNS([NSString stringWithFormat:@"Failed to convert banner.plist at %@ to standard XML (parsed_apps=%lu)",
+                     path, (unsigned long)convertedStore.count]);
+    }
+    pthread_mutex_unlock(&ctx->banner_mu);
+}
+
 #pragma mark - Core Callbacks
 
 static void BridgeDeliverCallback(const mb_delivery_job_t *job,
@@ -189,6 +295,9 @@ static void BridgeDeliverCallback(const mb_delivery_job_t *job,
                                   void *userdata) {
     MBBridgeDaemon *daemon = (__bridge MBBridgeDaemon *)userdata;
     if (!job || !cfg || !daemon) return;
+
+    NSString *senderStr = NSUTF8Str(job->sender);
+    NSString *textStr = NSUTF8Str(job->text);
 
     if (job->type == MB_JOB_SEQUENCE) {
         char injectBuf[2048];
@@ -213,11 +322,11 @@ static void BridgeDeliverCallback(const mb_delivery_job_t *job,
                 }
             }
             if (tcpRc == 0) {
-                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] delivered to imagent 127.0.0.1:%d (attempt=%d): %s",
-                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port, attemptsMade, job->text]);
+                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] delivered to imagent 127.0.0.1:%d (sender=%@, attempt=%d): %@",
+                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port, senderStr, attemptsMade, textStr]);
             } else {
-                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] imagent 127.0.0.1:%d unavailable after %d attempts: %s",
-                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port, attemptsMade, job->text]);
+                AppendLogNS([NSString stringWithFormat:@"Sequence [%d/%d] imagent 127.0.0.1:%d unavailable after %d attempts (sender=%@): %@",
+                             job->seq_index, MB_SEQUENCE_COUNT, cfg->inject_port, attemptsMade, senderStr, textStr]);
             }
         }
     } else if (job->type == MB_JOB_DOWNLINK) {
@@ -238,11 +347,11 @@ static void BridgeDeliverCallback(const mb_delivery_job_t *job,
                 }
             }
             if (tcpRc == 0) {
-                AppendLogNS([NSString stringWithFormat:@"Downlink delivered to imagent 127.0.0.1:%d (sender=%s, attempt=%d): %s",
-                             cfg->inject_port, job->sender, attemptsMade, job->text]);
+                AppendLogNS([NSString stringWithFormat:@"Downlink delivered to imagent 127.0.0.1:%d (sender=%@, attempt=%d): %@",
+                             cfg->inject_port, senderStr, attemptsMade, textStr]);
             } else {
-                AppendLogNS([NSString stringWithFormat:@"Downlink delivery to imagent 127.0.0.1:%d failed after %d attempts (sender=%s, text=%s)",
-                             cfg->inject_port, attemptsMade, job->sender, job->text]);
+                AppendLogNS([NSString stringWithFormat:@"Downlink delivery to imagent 127.0.0.1:%d failed after %d attempts (sender=%@, text=%@)",
+                             cfg->inject_port, attemptsMade, senderStr, textStr]);
             }
         }
     }
@@ -445,6 +554,9 @@ static void BridgeLogCallback(const char *line, void *userdata) {
                 }
 
                 mb_http_request_head_t localHead = conn.reqHead;
+                if (strcmp(localHead.path, "/uplink") == 0 || strcmp(localHead.path, "/trigger") == 0) {
+                    EnsureBannerPlistReadableAsXML(&self->_core);
+                }
                 mb_http_response_t resp;
                 mb_daemon_handle_http_request(&self->_core, &localHead, bodyPtr, bodyLen, &resp);
 
@@ -547,7 +659,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
 - (BOOL)startHTTPServerOnPort:(int)port {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
-        AppendLogNS([NSString stringWithFormat:@"socket() failed: %s", strerror(errno)]);
+        AppendLogNS([NSString stringWithFormat:@"socket() failed: %@", NSUTF8Str(strerror(errno))]);
         return NO;
     }
 
@@ -567,13 +679,13 @@ static void BridgeLogCallback(const char *line, void *userdata) {
     }
 
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        AppendLogNS([NSString stringWithFormat:@"bind(127.0.0.1:%d) failed: %s", port, strerror(errno)]);
+        AppendLogNS([NSString stringWithFormat:@"bind(127.0.0.1:%d) failed: %@", port, NSUTF8Str(strerror(errno))]);
         close(fd);
         return NO;
     }
 
     if (listen(fd, 64) != 0) {
-        AppendLogNS([NSString stringWithFormat:@"listen(127.0.0.1:%d) failed: %s", port, strerror(errno)]);
+        AppendLogNS([NSString stringWithFormat:@"listen(127.0.0.1:%d) failed: %@", port, NSUTF8Str(strerror(errno))]);
         close(fd);
         return NO;
     }
@@ -625,11 +737,14 @@ static void BridgeLogCallback(const char *line, void *userdata) {
             int target = (gst == NOTIFY_STATUS_OK)
                 ? (rawState != 0 ? 1 : 0)
                 : mb_read_state(strong->_core.state_path);
+            if (target != 0) {
+                EnsureBannerPlistReadableAsXML(&strong->_core);
+            }
             mb_daemon_handle_toggle_sync(&strong->_core, target);
         });
     if (toggleStatus != NOTIFY_STATUS_OK) {
-        AppendLogNS([NSString stringWithFormat:@"notify_register_dispatch(%s) failed: %u",
-                     MB_NOTIFY_TOGGLE, (unsigned)toggleStatus]);
+        AppendLogNS([NSString stringWithFormat:@"notify_register_dispatch(%@) failed: %u",
+                     NSUTF8Str(MB_NOTIFY_TOGGLE), (unsigned)toggleStatus]);
     }
 
     uint32_t startStatus = notify_register_dispatch(
@@ -637,11 +752,12 @@ static void BridgeLogCallback(const char *line, void *userdata) {
             (void)token;
             MBBridgeDaemon *strong = weakSelf;
             if (!strong) return;
+            EnsureBannerPlistReadableAsXML(&strong->_core);
             mb_daemon_trigger_activation(&strong->_core, 1);
         });
     if (startStatus != NOTIFY_STATUS_OK) {
-        AppendLogNS([NSString stringWithFormat:@"notify_register_dispatch(%s) failed: %u",
-                     MB_NOTIFY_START, (unsigned)startStatus]);
+        AppendLogNS([NSString stringWithFormat:@"notify_register_dispatch(%@) failed: %u",
+                     NSUTF8Str(MB_NOTIFY_START), (unsigned)startStatus]);
     }
 
     uint32_t stopStatus = notify_register_dispatch(
@@ -652,8 +768,8 @@ static void BridgeLogCallback(const char *line, void *userdata) {
             mb_daemon_deactivate(&strong->_core);
         });
     if (stopStatus != NOTIFY_STATUS_OK) {
-        AppendLogNS([NSString stringWithFormat:@"notify_register_dispatch(%s) failed: %u",
-                     MB_NOTIFY_STOP, (unsigned)stopStatus]);
+        AppendLogNS([NSString stringWithFormat:@"notify_register_dispatch(%@) failed: %u",
+                     NSUTF8Str(MB_NOTIFY_STOP), (unsigned)stopStatus]);
     }
 
     int initialActive = mb_daemon_is_active(&self->_core);
@@ -672,22 +788,12 @@ static void BridgeLogCallback(const char *line, void *userdata) {
     }
     ConfigureLogger(self->_core.log_path);
     unlink(self->_core.notify_plist_path);
-    if (access(self->_core.banner_plist_path, F_OK) != 0) {
-        mb_banner_plist_config_t defaultBanner;
-        mb_banner_plist_config_init(&defaultBanner);
-        if (mb_write_banner_plist(self->_core.banner_plist_path, &defaultBanner) == 0) {
-            AppendLogNS([NSString stringWithFormat:@"Initialized default banner.plist at %s",
-                         self->_core.banner_plist_path]);
-        } else {
-            AppendLogNS([NSString stringWithFormat:@"Failed to initialize banner.plist at %s",
-                         self->_core.banner_plist_path]);
-        }
-    }
+    EnsureBannerPlistReadableAsXML(&self->_core);
 
     int lockFD = -1;
     if (mb_acquire_pid_lock(self->_core.pid_path, &lockFD) != 0) {
-        AppendLogNS([NSString stringWithFormat:@"Another imbridged instance holds %s (err=%s); exiting",
-                     self->_core.pid_path, strerror(errno)]);
+        AppendLogNS([NSString stringWithFormat:@"Another imbridged instance holds %@ (err=%@); exiting",
+                     NSUTF8Str(self->_core.pid_path), NSUTF8Str(strerror(errno))]);
         mb_daemon_ctx_shutdown(&self->_core);
         return NO;
     }
@@ -716,8 +822,8 @@ static void BridgeLogCallback(const char *line, void *userdata) {
 
     [self registerDarwinNotifications];
 
-    AppendLogNS([NSString stringWithFormat:@"imbridged initialized (pid=%d, uid=%d, dir=%s, state=%d)",
-                 (int)getpid(), (int)getuid(), cfg->bridge_dir, mb_daemon_is_active(&self->_core)]);
+    AppendLogNS([NSString stringWithFormat:@"imbridged initialized (pid=%d, uid=%d, dir=%@, state=%d)",
+                 (int)getpid(), (int)getuid(), NSUTF8Str(cfg->bridge_dir), mb_daemon_is_active(&self->_core)]);
     return YES;
 }
 

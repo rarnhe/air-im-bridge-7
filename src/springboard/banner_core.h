@@ -12,12 +12,14 @@ extern "C" {
 #define IMB_BANNER_DEFAULT_BOTTOM_MARGIN 24.0
 #define IMB_BANNER_DEFAULT_APP_NAME "com.apple.MobileSMS"
 #define IMB_BANNER_DEFAULT_TOP_OFFSET 900.0
+#define IMB_BANNER_DEFAULT_SHOW_TITLE false
 #define IMB_BANNER_DEFAULT_FONT_NAME ""
 #define IMB_BANNER_DEFAULT_FONT_SIZE 15.0
 #define IMB_BANNER_DEFAULT_TITLE_FONT_SIZE 16.0
 #define IMB_BANNER_DEFAULT_SWIPE_THRESHOLD 20.0
 #define IMB_BANNER_DEFAULT_FLICK_VELOCITY 300.0
 #define IMB_BANNER_QUEUE_CAPACITY 32
+#define IMB_BANNER_MAX_APPS 32
 
 typedef struct {
     double width;
@@ -37,10 +39,25 @@ typedef struct {
     double dismiss_swipe_threshold;
     char app_name[128];
     double top_offset;
+    bool show_title;
     char font_name[64];
     double font_size;
     double title_font_size;
 } imb_banner_config_t;
+
+typedef struct {
+    char app_name[128];
+    double top_offset;
+    bool show_title;
+    double font_size;
+    char font_name[64];
+    double title_font_size;
+} imb_banner_app_rule_t;
+
+typedef struct {
+    imb_banner_app_rule_t rules[IMB_BANNER_MAX_APPS];
+    size_t count;
+} imb_banner_store_t;
 
 typedef struct {
     char title[128];
@@ -64,10 +81,13 @@ typedef enum {
     IMB_BANNER_PHASE_DISMISSING = 3
 } imb_banner_phase_t;
 
-/* Default config */
+/* Default config & multi-app store */
 void imb_banner_config_init(imb_banner_config_t *cfg);
 double imb_banner_effective_margin(const imb_banner_config_t *cfg);
 bool imb_banner_matches_app(const imb_banner_config_t *cfg, const char *section_id);
+void imb_banner_store_init_defaults(imb_banner_store_t *store);
+const imb_banner_app_rule_t *imb_banner_store_find(const imb_banner_store_t *store, const char *section_id);
+void imb_banner_config_apply_rule(imb_banner_config_t *cfg, const imb_banner_app_rule_t *rule);
 
 /* Layout & animation coordinate calculations (uses container bounds, not UIScreen) */
 double imb_banner_compute_shown_y(imb_size_t container_bounds_size,
@@ -93,7 +113,10 @@ void imb_banner_compute_transition(imb_size_t container_bounds_size,
 imb_rect_t imb_banner_remap_top_frame_to_bottom(imb_rect_t proposed,
                                                 imb_size_t container_size,
                                                 const imb_banner_config_t *cfg);
-bool imb_banner_next_icon_is_on(uint64_t *seq);
+imb_rect_t imb_banner_compute_centered_text_rect(imb_size_t banner_size,
+                                                 double content_height,
+                                                 double horizontal_padding,
+                                                 bool show_title);
 
 /* Keyboard overlap calculation */
 double imb_banner_keyboard_overlap_height(imb_rect_t container_bounds,

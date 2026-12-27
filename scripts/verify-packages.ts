@@ -493,12 +493,12 @@ function verifyDeb(): void {
     assert.ok(postinstText.includes('rm -rf /var/mobile/MessageBridge'), 'DEBIAN/postinst missing legacy MessageBridge dir cleanup');
     assert.ok(postinstText.includes('/var/mobile/Library/IMBridge/state'), 'DEBIAN/postinst missing /var/mobile/Library/IMBridge/state initialization');
     assert.ok(postinstText.includes('/var/mobile/Library/IMBridge/banner.plist'), 'DEBIAN/postinst missing /var/mobile/Library/IMBridge/banner.plist initialization');
-    assert.ok(postinstText.includes('<key>app_name</key>'), 'DEBIAN/postinst missing banner.plist app_name key');
-    assert.ok(postinstText.includes('<string>com.apple.MobileSMS</string>'), 'DEBIAN/postinst missing banner.plist com.apple.MobileSMS default');
-    assert.ok(
-      postinstText.indexOf('<key>app_name</key>') < postinstText.indexOf('<key>top_offset</key>'),
-      'DEBIAN/postinst banner.plist must place app_name at the top before top_offset'
-    );
+    assert.ok(postinstText.includes('<key>com.apple.MobileSMS</key>'), 'DEBIAN/postinst missing banner.plist com.apple.MobileSMS dict');
+    assert.ok(postinstText.includes('<key>com.apple.mobileslideshow</key>'), 'DEBIAN/postinst missing banner.plist com.apple.mobileslideshow dict');
+    assert.ok(postinstText.includes('<key>title</key>'), 'DEBIAN/postinst missing banner.plist title key');
+    assert.ok(postinstText.includes('<false/>'), 'DEBIAN/postinst missing banner.plist <false/> boolean');
+    assert.ok(postinstText.includes('<true/>'), 'DEBIAN/postinst missing banner.plist <true/> boolean');
+    assert.ok(!postinstText.includes('<bool>'), 'DEBIAN/postinst must not emit invalid <bool> plist tag');
     assert.ok(
       postinstText.includes('chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist'),
       'DEBIAN/postinst missing 0644 permission for banner.plist'

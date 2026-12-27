@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define IMB_APP_BUNDLE_ID "com.local.imbridge"
-#define IMB_BOT_HANDLE "bot@local"
+#define IMB_DEFAULT_BANNER_HANDLE "com.apple.mobilesms-banner"
 #define IMB_DEFAULT_BRIDGE_DIR "/var/mobile/Library/IMBridge"
 #define IMB_DEFAULT_DAEMON_PORT 8788
 #define IMB_DEFAULT_INJECT_PORT 8789
@@ -63,8 +63,8 @@ void imb_eval_account_state(const imb_account_raw_state_t *raw, imb_account_effe
 bool imb_should_spoof_capability(bool bridge_enabled, const char *capability_name);
 bool imb_is_imessage_service_name(const char *service_name);
 
-/* Stage 2: Outgoing bot@local routing & uplink serialization */
-bool imb_is_bot_handle(const char *handle);
+/* Stage 2: Outgoing <bundle_id>-banner routing & uplink serialization */
+bool imb_is_banner_handle(const char *handle);
 bool imb_is_local_virtual_handle(const char *handle);
 bool imb_should_intercept_outgoing(bool bridge_enabled,
                                    const char *recipient,

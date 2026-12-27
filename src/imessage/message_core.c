@@ -190,13 +190,17 @@ static const char *imb_strip_handle_prefixes(const char *handle, char *buf, size
     return candidate;
 }
 
-bool imb_is_bot_handle(const char *handle) {
+bool imb_is_banner_handle(const char *handle) {
     char clean[256];
     const char *candidate = imb_strip_handle_prefixes(handle, clean, sizeof(clean));
     if (!candidate || candidate[0] == '\0') {
         return false;
     }
-    return imb_ascii_iequal(candidate, IMB_BOT_HANDLE);
+    size_t clen = strlen(candidate);
+    if (clen <= 7) {
+        return false;
+    }
+    return imb_ascii_iequal(candidate + clen - 7, "-banner");
 }
 
 bool imb_is_local_virtual_handle(const char *handle) {
@@ -205,11 +209,8 @@ bool imb_is_local_virtual_handle(const char *handle) {
     if (!candidate || candidate[0] == '\0') {
         return false;
     }
-    if (imb_ascii_iequal(candidate, IMB_BOT_HANDLE) ||
-        imb_ascii_iequal(candidate, "IMBridge@Air") ||
-        imb_ascii_iequal(candidate, "bot") ||
-        imb_ascii_iequal(candidate, "imbridge") ||
-        imb_ascii_iequal(candidate, "imagent-bridge")) {
+    if (imb_is_banner_handle(candidate) ||
+        imb_ascii_iequal(candidate, "imbridge")) {
         return true;
     }
     size_t clen = strlen(candidate);
@@ -232,7 +233,7 @@ bool imb_should_intercept_outgoing(bool bridge_enabled,
     if (!text || text[0] == '\0') {
         return false;
     }
-    return imb_is_bot_handle(recipient) || imb_is_bot_handle(chat_guid);
+    return imb_is_banner_handle(recipient) || imb_is_banner_handle(chat_guid);
 }
 
 bool imb_should_intercept_outgoing_for_account(bool bridge_enabled,
@@ -314,7 +315,7 @@ int imb_build_uplink_json(const char *recipient,
     if (!out || out_cap == 0 || !text) {
         return -1;
     }
-    const char *safe_recipient = (recipient && recipient[0] != '\0') ? recipient : IMB_BOT_HANDLE;
+    const char *safe_recipient = (recipient && recipient[0] != '\0') ? recipient : IMB_DEFAULT_BANNER_HANDLE;
     const char *safe_guid = (guid && guid[0] != '\0') ? guid : "";
 
     char esc_recipient[256];
@@ -608,7 +609,7 @@ int imb_prepare_fz_message_spec(const char *sender,
     if (!text || text[0] == '\0') {
         return -1;
     }
-    const char *safe_sender = (sender && sender[0] != '\0') ? sender : IMB_BOT_HANDLE;
+    const char *safe_sender = (sender && sender[0] != '\0') ? sender : IMB_DEFAULT_BANNER_HANDLE;
     snprintf(out_spec->sender, sizeof(out_spec->sender), "%s", safe_sender);
     snprintf(out_spec->text, sizeof(out_spec->text), "%s", text);
     if (guid_or_null && guid_or_null[0] != '\0') {
@@ -679,7 +680,7 @@ int imb_parse_downlink_payload(const char *raw_payload,
         return -1;
     }
     if (imb_json_extract_string(json_start, json_len, "sender", sender, sizeof(sender)) != 0 || sender[0] == '\0') {
-        snprintf(sender, sizeof(sender), "%s", IMB_BOT_HANDLE);
+        snprintf(sender, sizeof(sender), "%s", IMB_DEFAULT_BANNER_HANDLE);
     }
     imb_json_extract_string(json_start, json_len, "guid", guid, sizeof(guid));
 

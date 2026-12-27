@@ -25,16 +25,15 @@ void imb_banner_config_init(imb_banner_config_t *cfg) {
     cfg->dismiss_swipe_threshold = IMB_BANNER_DEFAULT_SWIPE_THRESHOLD;
     snprintf(cfg->app_name, sizeof(cfg->app_name), "%s", IMB_BANNER_DEFAULT_APP_NAME);
     cfg->top_offset = IMB_BANNER_DEFAULT_TOP_OFFSET;
+    cfg->show_title = IMB_BANNER_DEFAULT_SHOW_TITLE;
     snprintf(cfg->font_name, sizeof(cfg->font_name), "%s", IMB_BANNER_DEFAULT_FONT_NAME);
     cfg->font_size = IMB_BANNER_DEFAULT_FONT_SIZE;
     cfg->title_font_size = IMB_BANNER_DEFAULT_TITLE_FONT_SIZE;
 }
 
-bool imb_banner_matches_app(const imb_banner_config_t *cfg, const char *section_id) {
-    if (!cfg) {
-        return true;
-    }
-    const char *p = cfg->app_name;
+static bool imb_banner_rule_matches_pattern(const char *pattern, const char *section_id) {
+    if (!pattern) return false;
+    const char *p = pattern;
     while (*p && isspace((unsigned char)*p)) p++;
     size_t total_len = strlen(p);
     while (total_len > 0 && isspace((unsigned char)p[total_len - 1])) total_len--;
@@ -61,6 +60,64 @@ bool imb_banner_matches_app(const imb_banner_config_t *cfg, const char *section_
         cur = comma + 1;
     }
     return false;
+}
+
+bool imb_banner_matches_app(const imb_banner_config_t *cfg, const char *section_id) {
+    if (!cfg) {
+        return true;
+    }
+    return imb_banner_rule_matches_pattern(cfg->app_name, section_id);
+}
+
+void imb_banner_store_init_defaults(imb_banner_store_t *store) {
+    if (!store) return;
+    memset(store, 0, sizeof(*store));
+
+    imb_banner_app_rule_t *r0 = &store->rules[0];
+    snprintf(r0->app_name, sizeof(r0->app_name), "com.apple.MobileSMS");
+    r0->top_offset = 900.0;
+    r0->show_title = false;
+    r0->font_size = 15.0;
+    r0->font_name[0] = '\0';
+    r0->title_font_size = 16.0;
+
+    imb_banner_app_rule_t *r1 = &store->rules[1];
+    snprintf(r1->app_name, sizeof(r1->app_name), "com.apple.mobileslideshow");
+    r1->top_offset = 700.0;
+    r1->show_title = true;
+    r1->font_size = 13.0;
+    r1->font_name[0] = '\0';
+    r1->title_font_size = 16.0;
+
+    store->count = 2;
+}
+
+const imb_banner_app_rule_t *imb_banner_store_find(const imb_banner_store_t *store, const char *section_id) {
+    if (!store || store->count == 0 || !section_id || section_id[0] == '\0') {
+        return NULL;
+    }
+    const imb_banner_app_rule_t *wildcard_rule = NULL;
+    for (size_t i = 0; i < store->count && i < IMB_BANNER_MAX_APPS; i++) {
+        const imb_banner_app_rule_t *r = &store->rules[i];
+        if (strcmp(r->app_name, "*") == 0) {
+            if (!wildcard_rule) wildcard_rule = r;
+            continue;
+        }
+        if (imb_banner_rule_matches_pattern(r->app_name, section_id)) {
+            return r;
+        }
+    }
+    return wildcard_rule;
+}
+
+void imb_banner_config_apply_rule(imb_banner_config_t *cfg, const imb_banner_app_rule_t *rule) {
+    if (!cfg || !rule) return;
+    snprintf(cfg->app_name, sizeof(cfg->app_name), "%s", rule->app_name);
+    cfg->top_offset = rule->top_offset;
+    cfg->show_title = rule->show_title;
+    cfg->font_size = rule->font_size;
+    snprintf(cfg->font_name, sizeof(cfg->font_name), "%s", rule->font_name);
+    cfg->title_font_size = (rule->title_font_size > 0.0) ? rule->title_font_size : IMB_BANNER_DEFAULT_TITLE_FONT_SIZE;
 }
 
 double imb_banner_effective_margin(const imb_banner_config_t *cfg) {
@@ -182,12 +239,36 @@ imb_rect_t imb_banner_remap_top_frame_to_bottom(imb_rect_t proposed,
     return out;
 }
 
-bool imb_banner_next_icon_is_on(uint64_t *seq) {
-    if (!seq) {
-        return false;
+imb_rect_t imb_banner_compute_centered_text_rect(imb_size_t banner_size,
+                                                 double content_height,
+                                                 double horizontal_padding,
+                                                 bool show_title) {
+    imb_rect_t r = { 0.0, 0.0, 0.0, 0.0 };
+    if (banner_size.width <= 0.0 || banner_size.height <= 0.0) {
+        return r;
     }
-    uint64_t idx = (*seq)++;
-    return (idx % 2ULL) == 1ULL;
+    double pad = (horizontal_padding >= 0.0) ? horizontal_padding : 16.0;
+    double w = banner_size.width - pad * 2.0;
+    if (w < 0.0) {
+        w = 0.0;
+        pad = 0.0;
+    }
+    r.x = pad;
+    r.width = w;
+    if (show_title) {
+        r.y = 0.0;
+        r.height = banner_size.height;
+    } else {
+        double h = (content_height > 0.0) ? content_height : banner_size.height;
+        if (h > banner_size.height) {
+            h = banner_size.height;
+        }
+        double y = (banner_size.height - h) * 0.5;
+        if (y < 0.0) y = 0.0;
+        r.y = y;
+        r.height = h;
+    }
+    return r;
 }
 
 double imb_banner_keyboard_overlap_height(imb_rect_t container_bounds,
@@ -269,7 +350,7 @@ bool imb_banner_queue_enqueue(imb_banner_queue_t *q,
     }
     imb_banner_item_t *slot = &q->items[q->tail];
     memset(slot, 0, sizeof(*slot));
-    const char *safe_title = (title && title[0] != '\0') ? title : "bot@local";
+    const char *safe_title = (title && title[0] != '\0') ? title : "com.apple.mobilesms-banner";
     snprintf(slot->title, sizeof(slot->title), "%s", safe_title);
     snprintf(slot->message, sizeof(slot->message), "%s", message);
     slot->delay_ms = (delay_ms >= 0.0) ? delay_ms : 0.0;

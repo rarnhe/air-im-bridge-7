@@ -116,7 +116,14 @@ static BOOL IsBridgeEnabledNow(void) {
 - (NSArray *)activeAccounts;
 - (NSArray *)accounts;
 - (NSArray *)accountsForService:(id)service;
+- (NSArray *)activeSessions;
+- (id)anySessionForServiceName:(NSString *)serviceName;
 - (id)sessionForAccount:(id)account;
+- (NSString *)accountID;
+- (id)session;
+- (void)createSessionIfNecessary;
+- (void)activateAccount:(NSString *)accountID;
++ (id)sharedAccountController;
 @end
 
 static BOOL IsIMessageServiceObject(id obj) {
@@ -1572,7 +1579,7 @@ static NSString *ExtractMessageGuid(id message) {
 }
 
 static void SendUplinkAsync(NSString *recipient, NSString *text, NSString *guid) {
-    NSString *rCopy = [recipient copy] ?: @IMB_BOT_HANDLE;
+    NSString *rCopy = [recipient copy] ?: @IMB_DEFAULT_BANNER_HANDLE;
     NSString *tCopy = [text copy] ?: @"";
     NSString *gCopy = [guid copy] ?: @"";
 
@@ -1707,7 +1714,7 @@ static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char 
 
     NSString *uplinkRecipient = imb_is_local_virtual_handle([chatIdent UTF8String])
         ? chatIdent
-        : @IMB_BOT_HANDLE;
+        : @IMB_DEFAULT_BANNER_HANDLE;
     SendUplinkAsync(uplinkRecipient, msgText, msgGuid);
     return YES;
 }
@@ -1819,48 +1826,137 @@ static void hook_IMDServiceSession_sessionDidBecomeActive(id self, SEL _cmd) {
 }
 
 static id FindActiveIMessageSession(void) {
+    static BOOL sLoggedFirstDiscovery = NO;
     if (gActiveSession) {
         HookServiceSessionClassIfNeeded(object_getClass(gActiveSession));
         return gActiveSession;
     }
+
     Class acctCtrlClass = objc_getClass("IMDAccountController");
     Class svcCtrlClass = objc_getClass("IMDServiceController");
-    id acctCtrl = (acctCtrlClass && [acctCtrlClass respondsToSelector:@selector(sharedInstance)])
-        ? [acctCtrlClass performSelector:@selector(sharedInstance)] : nil;
+    id acctCtrl = nil;
+    if (acctCtrlClass) {
+        if ([acctCtrlClass respondsToSelector:@selector(sharedAccountController)]) {
+            acctCtrl = [acctCtrlClass sharedAccountController];
+        } else if ([acctCtrlClass respondsToSelector:@selector(sharedInstance)]) {
+            acctCtrl = [acctCtrlClass performSelector:@selector(sharedInstance)];
+        }
+    }
     id svcCtrl = (svcCtrlClass && [svcCtrlClass respondsToSelector:@selector(sharedInstance)])
         ? [svcCtrlClass performSelector:@selector(sharedInstance)] : nil;
 
-    if (acctCtrl && [acctCtrl respondsToSelector:@selector(accounts)]) {
-        NSArray *accounts = [acctCtrl accounts];
-        for (id acct in accounts) {
-            if (!IsIMessageServiceObject(acct)) continue;
-            if ([acct respondsToSelector:@selector(session)]) {
-                id sess = [acct performSelector:@selector(session)];
-                if (sess) {
-                    HookServiceSessionClassIfNeeded(object_getClass(sess));
-                    gActiveSession = sess;
-                    return sess;
+    NSArray *activeSessions = (acctCtrl && [acctCtrl respondsToSelector:@selector(activeSessions)])
+        ? [acctCtrl activeSessions] : nil;
+    NSArray *accounts = (acctCtrl && [acctCtrl respondsToSelector:@selector(accounts)])
+        ? [acctCtrl accounts] : nil;
+
+    /* 2. Check [acctCtrl activeSessions] */
+    if ([activeSessions isKindOfClass:[NSArray class]]) {
+        for (id sess in activeSessions) {
+            if (!IsIMessageServiceObject(sess)) continue;
+            HookServiceSessionClassIfNeeded(object_getClass(sess));
+            gActiveSession = sess;
+            if (!sLoggedFirstDiscovery) {
+                sLoggedFirstDiscovery = YES;
+                MsgHookLog([NSString stringWithFormat:@"FindActiveIMessageSession: found via activeSessions (count=%lu, accounts=%lu, sess=%p)",
+                            (unsigned long)activeSessions.count, (unsigned long)accounts.count, sess]);
+            }
+            return sess;
+        }
+    }
+
+    /* 3. Check [acctCtrl anySessionForServiceName:@"iMessage"] / @"Madrid" */
+    if (acctCtrl && [acctCtrl respondsToSelector:@selector(anySessionForServiceName:)]) {
+        for (NSString *svcName in @[@"iMessage", @"Madrid"]) {
+            id sess = [acctCtrl anySessionForServiceName:svcName];
+            if (sess) {
+                HookServiceSessionClassIfNeeded(object_getClass(sess));
+                gActiveSession = sess;
+                if (!sLoggedFirstDiscovery) {
+                    sLoggedFirstDiscovery = YES;
+                    MsgHookLog([NSString stringWithFormat:@"FindActiveIMessageSession: found via anySessionForServiceName(%@) (accounts=%lu, sess=%p)",
+                                svcName, (unsigned long)accounts.count, sess]);
                 }
+                return sess;
             }
         }
     }
-    if (svcCtrl && [svcCtrl respondsToSelector:@selector(allServices)]) {
+
+    /* Collect candidate iMessage IMDAccount objects from accounts + accountsForService: */
+    NSMutableArray *candidateAccounts = [NSMutableArray array];
+    if ([accounts isKindOfClass:[NSArray class]]) {
+        for (id acct in accounts) {
+            if (acct && ![candidateAccounts containsObject:acct]) {
+                [candidateAccounts addObject:acct];
+            }
+        }
+    }
+    if (svcCtrl && [svcCtrl respondsToSelector:@selector(allServices)] &&
+        acctCtrl && [acctCtrl respondsToSelector:@selector(accountsForService:)]) {
         NSArray *services = [svcCtrl performSelector:@selector(allServices)];
-        for (id svc in services) {
-            if (!IsIMessageServiceObject(svc)) continue;
-            if (acctCtrl && [acctCtrl respondsToSelector:@selector(sessionForAccount:)]) {
-                NSArray *accts = [acctCtrl respondsToSelector:@selector(accounts)] ? [acctCtrl accounts] : nil;
-                for (id acct in accts) {
-                    id sess = [acctCtrl sessionForAccount:acct];
-                    if (sess) {
-                        HookServiceSessionClassIfNeeded(object_getClass(sess));
-                        gActiveSession = sess;
-                        return sess;
+        if ([services isKindOfClass:[NSArray class]]) {
+            for (id svc in services) {
+                if (!IsIMessageServiceObject(svc)) continue;
+                NSArray *svcAccts = [acctCtrl accountsForService:svc];
+                if ([svcAccts isKindOfClass:[NSArray class]]) {
+                    for (id acct in svcAccts) {
+                        if (acct && ![candidateAccounts containsObject:acct]) {
+                            [candidateAccounts addObject:acct];
+                        }
                     }
                 }
             }
         }
     }
+
+    /* 4. Check [acctCtrl sessionForAccount:accountID] & [acct session], waking if nil */
+    NSMutableString *diag = [NSMutableString stringWithFormat:@"accounts=%lu activeSessions=%lu",
+                             (unsigned long)candidateAccounts.count,
+                             (unsigned long)([activeSessions isKindOfClass:[NSArray class]] ? activeSessions.count : 0)];
+
+    for (id acct in candidateAccounts) {
+        if (!IsIMessageServiceObject(acct)) continue;
+        NSString *acctID = [acct respondsToSelector:@selector(accountID)] ? [acct accountID] : nil;
+        NSString *svcName = [acct respondsToSelector:@selector(serviceName)] ? [acct serviceName] : nil;
+        id sess = nil;
+
+        if (acctID.length > 0 && acctCtrl && [acctCtrl respondsToSelector:@selector(sessionForAccount:)]) {
+            sess = [acctCtrl sessionForAccount:acctID];
+        }
+        if (!sess && [acct respondsToSelector:@selector(session)]) {
+            sess = [acct session];
+        }
+        if (!sess) {
+            if ([acct respondsToSelector:@selector(createSessionIfNecessary)]) {
+                [acct createSessionIfNecessary];
+            }
+            if (acctID.length > 0 && acctCtrl && [acctCtrl respondsToSelector:@selector(activateAccount:)]) {
+                [acctCtrl activateAccount:acctID];
+            }
+            if ([acct respondsToSelector:@selector(session)]) {
+                sess = [acct session];
+            }
+            if (!sess && acctID.length > 0 && acctCtrl && [acctCtrl respondsToSelector:@selector(sessionForAccount:)]) {
+                sess = [acctCtrl sessionForAccount:acctID];
+            }
+            if (!sess && acctCtrl && [acctCtrl respondsToSelector:@selector(anySessionForServiceName:)]) {
+                sess = [acctCtrl anySessionForServiceName:@"iMessage"]
+                    ?: [acctCtrl anySessionForServiceName:@"Madrid"];
+            }
+        }
+        [diag appendFormat:@" | acct(%@, svc=%@, sess=%p)", acctID ?: @"?", svcName ?: @"?", sess];
+        if (sess) {
+            HookServiceSessionClassIfNeeded(object_getClass(sess));
+            gActiveSession = sess;
+            if (!sLoggedFirstDiscovery) {
+                sLoggedFirstDiscovery = YES;
+                MsgHookLog([NSString stringWithFormat:@"FindActiveIMessageSession: discovered (%@)", diag]);
+            }
+            return sess;
+        }
+    }
+
+    MsgHookLog([NSString stringWithFormat:@"FindActiveIMessageSession: STILL NIL (%@)", diag]);
     return nil;
 }
 
@@ -1868,7 +1964,7 @@ static void InjectFZMessageOnMainThread(const imb_fz_message_spec_t *specCopy) {
     if (!imb_validate_fz_message_spec(specCopy)) {
         return;
     }
-    NSString *sender = [NSString stringWithUTF8String:specCopy->sender] ?: @IMB_BOT_HANDLE;
+    NSString *sender = [NSString stringWithUTF8String:specCopy->sender] ?: @IMB_DEFAULT_BANNER_HANDLE;
     NSString *text = [NSString stringWithUTF8String:specCopy->text] ?: @"";
     NSString *guid = [NSString stringWithUTF8String:specCopy->guid] ?: [[NSUUID UUID] UUIDString];
     uint64_t flags = specCopy->flags;

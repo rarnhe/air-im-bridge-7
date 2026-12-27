@@ -30,15 +30,23 @@ extern "C" {
 #define MB_BANNER_PLIST_FILENAME      "banner.plist"
 #define MB_LOG_FILENAME               "imbridged.log"
 
-#define MB_BOT_ADDRESS                "bot@local"
-#define MB_INTERACTIVE_BOT_ADDRESS    "IMBridge@Air"
-#define MB_SEQUENCE_COUNT             3
+#define MB_DEFAULT_SMS_APP_ID           "com.apple.MobileSMS"
+#define MB_DEFAULT_SMS_BANNER_SENDER    "com.apple.mobilesms-banner"
+#define MB_DEFAULT_PHOTOS_APP_ID        "com.apple.mobileslideshow"
+#define MB_DEFAULT_PHOTOS_BANNER_SENDER "com.apple.mobileslideshow-banner"
+#define MB_BANNER_SENDER_SUFFIX         "-banner"
+#define MB_BANNER_MAX_APPS              32
+#define MB_SEQUENCE_COUNT               3
 
-#define MB_BANNER_DEFAULT_APP_NAME        "com.apple.MobileSMS"
+#define MB_BANNER_DEFAULT_APP_NAME        MB_DEFAULT_SMS_APP_ID
 #define MB_BANNER_DEFAULT_TOP_OFFSET      900.0
+#define MB_BANNER_DEFAULT_SHOW_TITLE      0
 #define MB_BANNER_DEFAULT_FONT_NAME       ""
-#define MB_BANNER_DEFAULT_TITLE_FONT_SIZE 16.0
 #define MB_BANNER_DEFAULT_FONT_SIZE       15.0
+
+#define MB_BANNER_PHOTOS_TOP_OFFSET       700.0
+#define MB_BANNER_PHOTOS_SHOW_TITLE       1
+#define MB_BANNER_PHOTOS_FONT_SIZE        13.0
 
 #define MB_HTTP_MAX_HEADER_BYTES      65536U
 #define MB_HTTP_MAX_BODY_BYTES        (1024U * 1024U)
@@ -54,10 +62,15 @@ typedef struct {
 typedef struct {
     char app_name[128];
     double top_offset;
-    char font_name[64];
-    double title_font_size;
+    int show_title;
     double font_size;
-} mb_banner_plist_config_t;
+    char font_name[64];
+} mb_banner_app_rule_t;
+
+typedef struct {
+    mb_banner_app_rule_t apps[MB_BANNER_MAX_APPS];
+    size_t count;
+} mb_banner_store_t;
 
 typedef enum {
     MB_HTTP_METHOD_UNKNOWN = 0,
@@ -157,18 +170,27 @@ void mb_release_pid_lock(int fd, const char *pid_path);
 int mb_read_state(const char *state_path);
 int mb_write_state(const char *state_path, int active);
 
-/* Banner plist & JSON configuration helpers */
-void mb_banner_plist_config_init(mb_banner_plist_config_t *cfg);
-int mb_read_banner_plist(const char *plist_path, mb_banner_plist_config_t *out_cfg);
-int mb_write_banner_plist(const char *plist_path, const mb_banner_plist_config_t *cfg);
-int mb_format_banner_config_json(const mb_banner_plist_config_t *cfg,
-                                 char *out,
-                                 size_t out_cap);
-int mb_apply_banner_config_json(mb_banner_plist_config_t *cfg,
-                                const char *json_or_fenced,
-                                size_t len,
-                                char *err_buf,
-                                size_t err_cap);
+/* Multi-app banner.plist & JSON configuration helpers */
+void mb_banner_app_rule_init(mb_banner_app_rule_t *rule, const char *app_name);
+void mb_banner_store_init(mb_banner_store_t *store);
+int mb_banner_store_find_index(const mb_banner_store_t *store, const char *app_name);
+mb_banner_app_rule_t *mb_banner_store_upsert(mb_banner_store_t *store, const char *app_name);
+int mb_make_banner_sender_for_app(const char *app_name, char *out_sender, size_t out_cap);
+int mb_extract_banner_app_from_recipient(const char *recipient,
+                                         char *out_app_id,
+                                         size_t out_app_cap,
+                                         char *out_sender,
+                                         size_t out_sender_cap);
+int mb_read_banner_plist(const char *plist_path, mb_banner_store_t *out_store);
+int mb_write_banner_plist(const char *plist_path, const mb_banner_store_t *store);
+int mb_format_banner_rule_json(const mb_banner_app_rule_t *rule,
+                               char *out,
+                               size_t out_cap);
+int mb_apply_banner_rule_json(mb_banner_app_rule_t *rule,
+                              const char *json_or_fenced,
+                              size_t len,
+                              char *err_buf,
+                              size_t err_cap);
 
 /* Notification plist & TCP downlink helpers */
 int mb_write_notify_plist(const char *plist_path,

@@ -341,11 +341,15 @@ function assertProtocolAlignment(): void {
 
   assert.ok(msgH.includes('8788') && tweakM.includes('8788'));
   assert.ok(msgH.includes('8789'));
-  assert.ok(msgH.includes('bot@local') && (msgM.includes('bot@local') || msgM.includes('IMB_BOT_HANDLE')));
+  assert.ok(
+    msgH.includes('com.apple.mobilesms-banner') &&
+      (msgM.includes('com.apple.mobilesms-banner') || msgM.includes('IMB_DEFAULT_BANNER_HANDLE'))
+  );
   assert.ok(msgM.includes('FZMessage'));
   assert.ok(msgM.includes('didSendMessage:forChat:style:'));
   assert.ok(msgM.includes('didReceiveMessage:forChat:style:'));
   assert.ok(msgM.includes('sendMessage:toChat:style:account:'));
+  assert.ok(msgM.includes('activeSessions') && msgM.includes('createSessionIfNecessary'));
   assert.ok(msgM.includes('CNFRegWizardController'));
   assert.ok(msgM.includes('IMAccount') && msgM.includes('IMDAccount'));
 
@@ -379,14 +383,31 @@ function assertProtocolAlignment(): void {
   assert.ok(tweakM.includes('SBDefaultBannerTextView'));
   assert.ok(tweakM.includes('SBDefaultBannerView'));
   assert.ok(tweakM.includes('banner.plist'));
-  assert.ok(tweakM.includes('imb_banner_next_icon_is_on'));
-  assert.ok(tweakM.includes('imb_banner_matches_app'));
+  assert.ok(tweakM.includes('imb_banner_store_find'));
+  assert.ok(tweakM.includes('imb_banner_compute_centered_text_rect'));
   assert.ok(tweakM.includes('seedBulletin'));
   assert.ok(tweakM.includes('SBBannerContainerView'));
   assert.ok(tweakM.includes('SBBannerContainerViewController'));
   assert.ok(tweakM.includes('UIKeyboardWillShowNotification'));
   assert.ok(tweakM.includes('UIKeyboardWillHideNotification'));
   assert.ok(tweakM.includes('self.bounds') || tweakM.includes('container.bounds'));
+
+  /* Ensure deprecated virtual handles are completely removed */
+  const bannedHandles = ['bot' + '@local', 'imbridge' + '@air'];
+  const scanDirs = [
+    SRC_DIR,
+    path.join(REPO_ROOT, 'tests'),
+    path.join(REPO_ROOT, 'scripts'),
+    path.join(REPO_ROOT, '.github')
+  ];
+  for (const dir of scanDirs) {
+    for (const fpath of walkFiles(dir, new Set())) {
+      const lower = fs.readFileSync(fpath, 'utf8').toLowerCase();
+      for (const banned of bannedHandles) {
+        assert.ok(!lower.includes(banned), `Deprecated handle "${banned}" must not appear in ${fpath}`);
+      }
+    }
+  }
 }
 
 function main(): void {

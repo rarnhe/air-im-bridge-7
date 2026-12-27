@@ -57,36 +57,37 @@ static void test_account_activation_state_machine(void) {
     assert(imb_should_spoof_capability(false, "iMessage") == false);
 }
 
-static void test_bot_handle_and_outgoing_routing(void) {
-    assert(imb_is_bot_handle("bot@local") == true);
-    assert(imb_is_bot_handle("BOT@LOCAL") == true);
-    assert(imb_is_bot_handle("  bot@local  ") == true);
-    assert(imb_is_bot_handle("iMessage;-;bot@local") == true);
-    assert(imb_is_bot_handle("mailto:bot@local") == true);
-    assert(imb_is_bot_handle("imessage:bot@local") == true);
+static void test_banner_handle_and_outgoing_routing(void) {
+    assert(imb_is_banner_handle("com.apple.mobilesms-banner") == true);
+    assert(imb_is_banner_handle("COM.APPLE.MOBILESMS-BANNER") == true);
+    assert(imb_is_banner_handle("  com.apple.mobileslideshow-banner  ") == true);
+    assert(imb_is_banner_handle("iMessage;-;com.apple.mobilesms-banner") == true);
+    assert(imb_is_banner_handle("mailto:com.apple.mobileslideshow-banner") == true);
+    assert(imb_is_banner_handle("imessage:com.example.app-banner") == true);
 
-    assert(imb_is_bot_handle("friend@icloud.com") == false);
-    assert(imb_is_bot_handle("+15551234567") == false);
-    assert(imb_is_bot_handle("") == false);
-    assert(imb_is_bot_handle(NULL) == false);
+    assert(imb_is_banner_handle("-banner") == false);
+    assert(imb_is_banner_handle("friend@icloud.com") == false);
+    assert(imb_is_banner_handle("+15551234567") == false);
+    assert(imb_is_banner_handle("") == false);
+    assert(imb_is_banner_handle(NULL) == false);
 
-    /* Intercept when bridge enabled + bot@local + non-empty text */
-    assert(imb_should_intercept_outgoing(true, "bot@local", NULL, "hello") == true);
-    assert(imb_should_intercept_outgoing(true, NULL, "iMessage;-;bot@local", "ping") == true);
+    /* Intercept when bridge enabled + <bundle_id>-banner + non-empty text */
+    assert(imb_should_intercept_outgoing(true, "com.apple.mobilesms-banner", NULL, "hello") == true);
+    assert(imb_should_intercept_outgoing(true, NULL, "iMessage;-;com.apple.mobileslideshow-banner", "ping") == true);
 
     /* Pass through normal recipients */
     assert(imb_should_intercept_outgoing(true, "friend@icloud.com", "iMessage;-;friend@icloud.com", "hello") == false);
     /* Pass through when bridge disabled */
-    assert(imb_should_intercept_outgoing(false, "bot@local", "iMessage;-;bot@local", "hello") == false);
+    assert(imb_should_intercept_outgoing(false, "com.apple.mobilesms-banner", "iMessage;-;com.apple.mobilesms-banner", "hello") == false);
     /* Do not intercept empty message */
-    assert(imb_should_intercept_outgoing(true, "bot@local", NULL, "") == false);
+    assert(imb_should_intercept_outgoing(true, "com.apple.mobilesms-banner", NULL, "") == false);
 }
 
 static void test_uplink_json_and_http_post(void) {
     char json[1024];
-    int n = imb_build_uplink_json("bot@local", "你好 \"imagent\"\nline2\\end", "GUID-123", json, sizeof(json));
+    int n = imb_build_uplink_json("com.apple.mobilesms-banner", "你好 \"imagent\"\nline2\\end", "GUID-123", json, sizeof(json));
     assert(n > 0);
-    assert(strstr(json, "\"recipient\":\"bot@local\"") != NULL);
+    assert(strstr(json, "\"recipient\":\"com.apple.mobilesms-banner\"") != NULL);
     assert(strstr(json, "\\\"imagent\\\"\\nline2\\\\end") != NULL);
     assert(strstr(json, "你好") != NULL);
     assert(strstr(json, "\"guid\":\"GUID-123\"") != NULL);
@@ -107,17 +108,17 @@ static void test_downlink_json_parsing_and_fz_message_spec(void) {
     imb_fz_message_spec_t spec;
 
     /* 1. Standard raw JSON */
-    const char *raw1 = "{\"sender\":\"bot@local\",\"text\":\"hello\"}\n";
+    const char *raw1 = "{\"sender\":\"com.apple.mobilesms-banner\",\"text\":\"hello\"}\n";
     assert(imb_parse_downlink_payload(raw1, strlen(raw1), &spec) == 0);
     assert(imb_validate_fz_message_spec(&spec) == true);
-    assert(strcmp(spec.sender, "bot@local") == 0);
+    assert(strcmp(spec.sender, "com.apple.mobilesms-banner") == 0);
     assert(strcmp(spec.text, "hello") == 0);
     assert(strlen(spec.guid) == 36);
     assert((spec.flags & IMB_FZ_FLAG_FROM_ME) == 0);
     assert((spec.flags & IMB_FZ_FLAG_FINISHED) != 0);
 
     /* 2. Chinese UTF-8 & unicode escape sequences (\u4f60 -> 你, \u6210\u529f -> 成功) */
-    const char *raw2 = "{\"sender\":\"bot@local\",\"text\":\"\\u4f60 \\u6210\\u529f\"}";
+    const char *raw2 = "{\"sender\":\"com.apple.mobilesms-banner\",\"text\":\"\\u4f60 \\u6210\\u529f\"}";
     assert(imb_parse_downlink_payload(raw2, strlen(raw2), &spec) == 0);
     assert(imb_validate_fz_message_spec(&spec) == true);
     assert(strcmp(spec.text, "你 成功") == 0);
@@ -127,21 +128,21 @@ static void test_downlink_json_parsing_and_fz_message_spec(void) {
         "POST / HTTP/1.1\r\n"
         "Host: 127.0.0.1:8789\r\n"
         "Content-Type: application/json\r\n"
-        "Content-Length: 38\r\n"
+        "Content-Length: 55\r\n"
         "\r\n"
-        "{\"sender\":\"bot@local\",\"text\":\"成功\"}";
+        "{\"sender\":\"com.apple.mobilesms-banner\",\"text\":\"成功\"}";
     assert(imb_parse_downlink_payload(raw3, strlen(raw3), &spec) == 0);
     assert(imb_validate_fz_message_spec(&spec) == true);
     assert(strcmp(spec.text, "成功") == 0);
 
     /* 4. Reject missing or empty text */
-    const char *bad1 = "{\"sender\":\"bot@local\",\"text\":\"\"}";
+    const char *bad1 = "{\"sender\":\"com.apple.mobilesms-banner\",\"text\":\"\"}";
     assert(imb_parse_downlink_payload(bad1, strlen(bad1), &spec) != 0);
-    const char *bad2 = "{\"sender\":\"bot@local\"}";
+    const char *bad2 = "{\"sender\":\"com.apple.mobilesms-banner\"}";
     assert(imb_parse_downlink_payload(bad2, strlen(bad2), &spec) != 0);
 
     /* 5. Reject fromMe flag on incoming spec */
-    assert(imb_prepare_fz_message_spec("bot@local", "ok", "ABC-123", 1700000000.0, &spec) == 0);
+    assert(imb_prepare_fz_message_spec("com.apple.mobilesms-banner", "ok", "ABC-123", 1700000000.0, &spec) == 0);
     assert(imb_validate_fz_message_spec(&spec) == true);
     spec.flags |= IMB_FZ_FLAG_FROM_ME;
     assert(imb_validate_fz_message_spec(&spec) == false);
@@ -193,24 +194,22 @@ static void test_reachability_and_outgoing_account_policy(void) {
     assert(imb_is_imessage_service_name("GameCenter") == false);
 
     /* Local virtual handle detection */
-    assert(imb_is_local_virtual_handle("bot@local") == true);
-    assert(imb_is_local_virtual_handle("alice@local") == true);
-    assert(imb_is_local_virtual_handle("iMessage;-;test@local") == true);
-    assert(imb_is_local_virtual_handle("local:assistant") == true);
-    assert(imb_is_local_virtual_handle("bot") == true);
+    assert(imb_is_local_virtual_handle("com.apple.mobilesms-banner") == true);
+    assert(imb_is_local_virtual_handle("com.apple.mobileslideshow-banner") == true);
+    assert(imb_is_local_virtual_handle("iMessage;-;com.apple.mobilesms-banner") == true);
+    assert(imb_is_local_virtual_handle("mailto:com.example.demo-banner") == true);
     assert(imb_is_local_virtual_handle("imbridge") == true);
-    assert(imb_is_local_virtual_handle("IMBridge@Air") == true);
-    assert(imb_is_local_virtual_handle("imbridge@air") == true);
-    assert(imb_is_local_virtual_handle("iMessage;-;IMBridge@Air") == true);
-    assert(imb_is_local_virtual_handle("imagent-bridge") == true);
+    assert(imb_is_local_virtual_handle("alice@local") == true);
+    assert(imb_is_local_virtual_handle("local:assistant") == true);
+    assert(imb_is_local_virtual_handle("-banner") == false);
     assert(imb_is_local_virtual_handle("@local") == false);
     assert(imb_is_local_virtual_handle("friend@icloud.com") == false);
 
     /* Account-aware outgoing interception */
-    assert(imb_should_intercept_outgoing_for_account(false, false, "bot@local", NULL, "hi") == false);
-    assert(imb_should_intercept_outgoing_for_account(true, false, "bot@local", NULL, "") == false);
-    assert(imb_should_intercept_outgoing_for_account(true, true, "bot@local", NULL, "hi") == true);
-    assert(imb_should_intercept_outgoing_for_account(true, true, "alice@local", NULL, "hi") == true);
+    assert(imb_should_intercept_outgoing_for_account(false, false, "com.apple.mobilesms-banner", NULL, "hi") == false);
+    assert(imb_should_intercept_outgoing_for_account(true, false, "com.apple.mobilesms-banner", NULL, "") == false);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "com.apple.mobilesms-banner", NULL, "hi") == true);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "com.apple.mobileslideshow-banner", NULL, "hi") == true);
     assert(imb_should_intercept_outgoing_for_account(true, true, "friend@icloud.com", NULL, "hi") == false);
     /* No real Apple ID logged in -> intercept any virtual recipient locally instead of failing */
     assert(imb_should_intercept_outgoing_for_account(true, false, "friend@icloud.com", NULL, "hi") == true);
@@ -225,7 +224,7 @@ static void test_reachability_and_outgoing_account_policy(void) {
 
 int main(void) {
     test_account_activation_state_machine();
-    test_bot_handle_and_outgoing_routing();
+    test_banner_handle_and_outgoing_routing();
     test_reachability_and_outgoing_account_policy();
     test_uplink_json_and_http_post();
     test_downlink_json_parsing_and_fz_message_spec();
