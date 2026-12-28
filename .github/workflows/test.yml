@@ -1,0 +1,180 @@
+name: Dual-Track Verification & iOS 7 arm64 Build
+
+on:
+  push:
+    branches:
+      - main
+      - "feat/**"
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  track1-unit-tests:
+    name: "Track 1: Unit & Architecture Tests (Ubuntu)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Verify flat src/ hierarchy & reference isolation
+        run: |
+          set -euo pipefail
+          NESTED="$(find src -mindepth 2 -type d)"
+          if [[ -n "${NESTED}" ]]; then
+            echo "ERROR: Nested directories found under src/:" >&2
+            echo "${NESTED}" >&2
+            exit 1
+          fi
+          REF_TOKEN="src""_ref"
+          if grep -RIn "${REF_TOKEN}" src/ tests/ scripts/ .github/ ; then
+            echo "ERROR: Forbidden reference to ${REF_TOKEN} detected" >&2
+            exit 1
+          fi
+          echo "[OK] Flat src/ hierarchy and zero reference checks passed."
+
+      - name: Run unit tests (GCC)
+        run: make -C tests test CC=gcc
+
+      - name: Run unit tests (Clang)
+        run: make -C tests test CC=clang
+
+      - name: Run C core unit tests with AddressSanitizer + UBSan
+        run: |
+          set -euo pipefail
+          ASAN_OUT="$(mktemp -d /tmp/imbridge-asan.XXXXXX)"
+          trap 'rm -rf "${ASAN_OUT}"' EXIT
+          CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
+          gcc ${CFLAGS} -Isrc/imessage src/imessage/message_core.c tests/test_message_core.c -o "${ASAN_OUT}/test_message_core"
+          "${ASAN_OUT}/test_message_core"
+          if [[ -f tests/test_richtext_core.c ]]; then
+            gcc ${CFLAGS} -Isrc/imessage src/imessage/richtext_core.c tests/test_richtext_core.c -o "${ASAN_OUT}/test_richtext_core"
+            "${ASAN_OUT}/test_richtext_core"
+          fi
+          gcc ${CFLAGS} -Isrc/springboard src/springboard/banner_core.c tests/test_banner_core.c -lm -o "${ASAN_OUT}/test_banner_core"
+          "${ASAN_OUT}/test_banner_core"
+          if [[ -f tests/test_daemon_core.c ]]; then
+            gcc ${CFLAGS} -D_POSIX_C_SOURCE=200809L -Isrc/daemon src/daemon/daemon_core.c tests/test_daemon_core.c -lpthread -o "${ASAN_OUT}/test_daemon_core"
+            "${ASAN_OUT}/test_daemon_core"
+          fi
+
+      - name: Verify repo conventions, PNG icons, Info.plist & TypeScript tooling
+        run: node tests/test_repo_conventions.ts
+
+      - name: TypeScript typecheck
+        run: |
+          TS_TMP="$(mktemp -d /tmp/imbridge-ts.XXXXXX)"
+          trap 'rm -rf "${TS_TMP}"' EXIT
+          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "${TS_TMP}" typescript @types/node
+          "${TS_TMP}/node_modules/.bin/tsc" -p tsconfig.json --typeRoots "${TS_TMP}/node_modules/@types"
+
+  track1-windows-host:
+    name: "Track 1: Windows 11 Host Tooling & Typecheck"
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run host test entrypoint (--conventions-only)
+        run: node tests/run-tests.ts --conventions-only
+
+      - name: Verify repo conventions, PNG icons, Info.plist & TypeScript tooling
+        run: node tests/test_repo_conventions.ts
+
+      - name: TypeScript typecheck
+        run: |
+          $tsTmp = Join-Path $env:RUNNER_TEMP "imbridge-ts"
+          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix $tsTmp typescript "@types/node"
+          & "$tsTmp\node_modules\.bin\tsc.cmd" -p tsconfig.json --typeRoots "$tsTmp\node_modules\@types"
+
+  track2-theos-ios7-arm64-build:
+    name: "Track 2: iOS 7 arm64 Theos IPA + DEB Build"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install host packaging dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl dpkg fakeroot git make perl unzip xz-utils zip zstd
+
+      - name: Cache Theos, Linux iOS Toolchain & iOS 11.4 SDK
+        id: cache-theos
+        uses: actions/cache@v4
+        with:
+          path: ~/theos
+          key: theos-linux-x86_64-ios11.4-v1
+
+      - name: Configure THEOS environment path
+        run: echo "THEOS=${HOME}/theos" >> "${GITHUB_ENV}"
+
+      - name: Setup Theos, Linux iOSToolchain & iPhoneOS11.4.sdk
+        if: steps.cache-theos.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          rm -rf "${THEOS}"
+          git clone --recursive https://github.com/theos/theos.git "${THEOS}"
+          mkdir -p "${THEOS}/toolchain" "${THEOS}/sdks"
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz \
+            -o /tmp/iOSToolchain-x86_64.tar.xz
+          tar -xJf /tmp/iOSToolchain-x86_64.tar.xz -C "${THEOS}/toolchain"
+          rm -f /tmp/iOSToolchain-x86_64.tar.xz
+          git clone --depth 1 https://github.com/theos/sdks.git /tmp/theos-sdks
+          mv /tmp/theos-sdks/iPhoneOS11.4.sdk /tmp/theos-sdks/iPhoneOS10.3.sdk "${THEOS}/sdks/"
+          rm -rf /tmp/theos-sdks
+
+      - name: Cross-compile iOS 7.0 arm64 IPA & DEB packages
+        run: node scripts/build-ios7.ts
+
+      - name: Verify arm64 Mach-O binaries, plists, icons & package contents
+        run: |
+          set -euo pipefail
+          node scripts/verify-packages.ts
+          echo "=== dist/ Contents ==="
+          ls -lh dist/
+          echo "=== IPA Contents ==="
+          unzip -l dist/IMBridge.ipa
+          echo "=== DEB Metadata & Contents ==="
+          dpkg-deb -I dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
+          dpkg-deb -c dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
+
+          INSP_DIR="$(mktemp -d /tmp/inspect-pkgs.XXXXXX)"
+          trap 'rm -rf "${INSP_DIR}"' EXIT
+          unzip -q dist/IMBridge.ipa -d "${INSP_DIR}/ipa"
+          dpkg-deb -x dist/com.local.imbridge_1.0.0_iphoneos-arm.deb "${INSP_DIR}/deb"
+          OTOOL="${THEOS}/toolchain/linux/iphone/bin/otool"
+          for bin in \
+            "${INSP_DIR}/ipa/Payload/IMBridge.app/IMBridge" \
+            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib" \
+            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib" \
+            "${INSP_DIR}/deb/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/IMBridgeBulletin" \
+            "${INSP_DIR}/deb/usr/local/bin/imbridged" ; do
+            echo "--- otool -hv ${bin##*/} ---"
+            "${OTOOL}" -hv "${bin}"
+          done
+
+      - name: Upload iOS 7 arm64 IPA, DEB & USB installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: imbridge-ios7-arm64-packages
+          path: |
+            dist/IMBridge.ipa
+            dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
+            dist/install-ipa-deb.ts
+          if-no-files-found: error

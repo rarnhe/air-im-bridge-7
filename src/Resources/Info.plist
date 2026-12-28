@@ -5,9 +5,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>Transfer</string>
+	<string>IM Bridge</string>
 	<key>CFBundleExecutable</key>
-	<string>Transfer</string>
+	<string>IMBridge</string>
 	<key>CFBundleIconFiles</key>
 	<array>
 		<string>Icon-76.png</string>
@@ -45,11 +45,11 @@
 		</dict>
 	</dict>
 	<key>CFBundleIdentifier</key>
-	<string>com.local.transfer</string>
+	<string>com.local.imbridge</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Transfer</string>
+	<string>IMBridge</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
