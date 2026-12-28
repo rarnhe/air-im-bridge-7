@@ -117,8 +117,9 @@ static void (*orig_SBBannerController_tearDownViewWithReason)(id, SEL, long long
 static void (*orig_SBBannerController_handleBannerPanGesture)(id, SEL, id) = NULL;
 
 static imb_banner_store_t gBannerStore;
-static BOOL gBannerPlistLoadedOnce = NO;
-static time_t gBannerPlistMtime = 0;
+static BOOL gBannerJsonLoadedOnce = NO;
+static BOOL gBannerJsonAttempted = NO;
+static time_t gBannerJsonMtime = 0;
 static BOOL gActiveBannerMatchesApp = NO;
 
 static void (*orig_SBDefaultBannerTextView_setPrimaryText)(id, SEL, id) = NULL;
@@ -161,8 +162,8 @@ static NSString *GetDaemonPidPath(void) {
     return [GetBridgeDirPath() stringByAppendingPathComponent:@"imbridged.pid"];
 }
 
-static NSString *GetBannerPlistPath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@"banner.plist"];
+static NSString *GetBannerJsonPath(void) {
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"banner.json"];
 }
 
 static double ClampBannerRatio(double r) {
@@ -244,45 +245,66 @@ static void ParseBannerOverrideDictInto(NSDictionary *entry, NSString *appName, 
     }
 }
 
+static void TweakAppendLog(NSString *line);
+
 static void ReloadBannerConfigFromDiskIfChanged(void) {
-    NSString *plistPath = GetBannerPlistPath();
+    NSString *jsonPath = GetBannerJsonPath();
     struct stat st;
-    if (stat([plistPath UTF8String], &st) != 0) {
-        if (gBannerPlistLoadedOnce) {
+    if (stat([jsonPath UTF8String], &st) != 0) {
+        if (gBannerJsonLoadedOnce || gBannerJsonAttempted) {
             imb_banner_store_init_defaults(&gBannerStore);
             double kb = gBannerConfig.keyboard_height;
             imb_banner_config_init(&gBannerConfig);
             gBannerConfig.keyboard_height = kb;
-            gBannerPlistLoadedOnce = NO;
-            gBannerPlistMtime = 0;
+            gBannerJsonLoadedOnce = NO;
+            gBannerJsonAttempted = NO;
+            gBannerJsonMtime = 0;
         }
         return;
     }
-    if (gBannerPlistLoadedOnce && st.st_mtime == gBannerPlistMtime) {
+    if (gBannerJsonAttempted && st.st_mtime == gBannerJsonMtime) {
         return;
     }
 
+    NSError *readErr = nil;
+    NSData *data = [NSData dataWithContentsOfFile:jsonPath options:0 error:&readErr];
+    if (!data) {
+        TweakAppendLog([NSString stringWithFormat:@"Failed to read banner.json at %@ (%@); keeping previous config",
+                        jsonPath, readErr.localizedDescription ?: @"unknown error"]);
+        gBannerJsonAttempted = YES;
+        gBannerJsonMtime = st.st_mtime;
+        return;
+    }
+
+    NSError *jsonErr = nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonErr];
+    if (jsonErr || ![parsed isKindOfClass:[NSDictionary class]]) {
+        TweakAppendLog([NSString stringWithFormat:@"Invalid banner.json at %@ (%@); keeping previous config",
+                        jsonPath, jsonErr.localizedDescription ?: @"root is not a JSON object"]);
+        gBannerJsonAttempted = YES;
+        gBannerJsonMtime = st.st_mtime;
+        return;
+    }
+
+    NSDictionary *dict = (NSDictionary *)parsed;
     imb_banner_store_t newStore;
     imb_banner_store_init_defaults(&newStore);
 
-    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
-    if ([dict isKindOfClass:[NSDictionary class]]) {
-        id bannerObj = dict[@"banner"];
-        if ([bannerObj isKindOfClass:[NSDictionary class]]) {
-            ParseBannerDefaultsDictInto((NSDictionary *)bannerObj, &newStore.banner);
-        }
-        id appsObj = dict[@"apps"];
-        if ([appsObj isKindOfClass:[NSDictionary class]]) {
-            newStore.count = 0;
-            NSDictionary *appsDict = (NSDictionary *)appsObj;
-            for (id key in appsDict) {
-                id val = appsDict[key];
-                if ([key isKindOfClass:[NSString class]] && [val isKindOfClass:[NSDictionary class]]) {
-                    if (newStore.count < IMB_BANNER_MAX_APPS) {
-                        ParseBannerOverrideDictInto((NSDictionary *)val, (NSString *)key, &newStore.apps[newStore.count]);
-                        if (newStore.apps[newStore.count].app_name[0] != '\0') {
-                            newStore.count++;
-                        }
+    id bannerObj = dict[@"banner"];
+    if ([bannerObj isKindOfClass:[NSDictionary class]]) {
+        ParseBannerDefaultsDictInto((NSDictionary *)bannerObj, &newStore.banner);
+    }
+    id appsObj = dict[@"apps"];
+    if ([appsObj isKindOfClass:[NSDictionary class]]) {
+        newStore.count = 0;
+        NSDictionary *appsDict = (NSDictionary *)appsObj;
+        for (id key in appsDict) {
+            id val = appsDict[key];
+            if ([key isKindOfClass:[NSString class]] && [val isKindOfClass:[NSDictionary class]]) {
+                if (newStore.count < IMB_BANNER_MAX_APPS) {
+                    ParseBannerOverrideDictInto((NSDictionary *)val, (NSString *)key, &newStore.apps[newStore.count]);
+                    if (newStore.apps[newStore.count].app_name[0] != '\0') {
+                        newStore.count++;
                     }
                 }
             }
@@ -290,8 +312,9 @@ static void ReloadBannerConfigFromDiskIfChanged(void) {
     }
 
     gBannerStore = newStore;
-    gBannerPlistLoadedOnce = YES;
-    gBannerPlistMtime = st.st_mtime;
+    gBannerJsonLoadedOnce = YES;
+    gBannerJsonAttempted = YES;
+    gBannerJsonMtime = st.st_mtime;
 }
 
 static NSString *ExtractSectionIDFromBannerContext(id context) {

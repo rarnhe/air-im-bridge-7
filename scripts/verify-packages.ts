@@ -493,30 +493,13 @@ function verifyDeb(): void {
     assert.ok(postinstText.includes('/var/mobile/MessageBridge/.state'), 'DEBIAN/postinst missing legacy .state migration');
     assert.ok(postinstText.includes('rm -rf /var/mobile/MessageBridge'), 'DEBIAN/postinst missing legacy MessageBridge dir cleanup');
     assert.ok(postinstText.includes('/var/mobile/Library/IMBridge/state'), 'DEBIAN/postinst missing /var/mobile/Library/IMBridge/state initialization');
-    assert.ok(postinstText.includes('/var/mobile/Library/IMBridge/banner.plist'), 'DEBIAN/postinst missing /var/mobile/Library/IMBridge/banner.plist initialization');
-    assert.ok(postinstText.includes('banner.plist.bak'), 'DEBIAN/postinst missing legacy banner.plist.bak backup migration');
-    assert.ok(postinstText.includes('<key>banner</key>'), 'DEBIAN/postinst missing banner.plist <key>banner</key>');
-    assert.ok(postinstText.includes('<key>top_offset_ratio</key>'), 'DEBIAN/postinst missing banner.plist <key>top_offset_ratio</key>');
-    assert.ok(postinstText.includes('<key>show_title</key>'), 'DEBIAN/postinst missing banner.plist <key>show_title</key>');
-    assert.ok(postinstText.includes('<key>font_size</key>'), 'DEBIAN/postinst missing banner.plist <key>font_size</key>');
-    assert.ok(postinstText.includes('<key>apps</key>'), 'DEBIAN/postinst missing banner.plist <key>apps</key>');
-    assert.ok(postinstText.includes('<key>com.apple.MobileSMS</key>'), 'DEBIAN/postinst missing banner.plist com.apple.MobileSMS dict');
-    assert.ok(postinstText.includes('<key>com.apple.mobileslideshow</key>'), 'DEBIAN/postinst missing banner.plist com.apple.mobileslideshow dict');
-    assert.ok(postinstText.includes('<false/>'), 'DEBIAN/postinst missing banner.plist <false/> boolean');
-    assert.ok(postinstText.includes('<true/>'), 'DEBIAN/postinst missing banner.plist <true/> boolean');
-    assert.ok(!postinstText.includes('<key>title</key>'), 'DEBIAN/postinst must not emit legacy <key>title</key>');
-    assert.ok(!postinstText.includes('<key>top_offset</key>'), 'DEBIAN/postinst must not emit legacy <key>top_offset</key>');
-    assert.ok(!postinstText.includes('<bool>'), 'DEBIAN/postinst must not emit invalid <bool> plist tag');
-    const plistMatch = /<<'PLIST_EOF'\r?\n([\s\S]*?)\r?\nPLIST_EOF/.exec(postinstText);
-    assert.ok(plistMatch, 'DEBIAN/postinst missing PLIST_EOF heredoc');
-    const defaultBannerPlist = asDict(parsePlistXml(plistMatch[1]), 'postinst banner.plist');
-    const defaultBanner = asDict(defaultBannerPlist.banner, 'postinst banner.plist banner');
-    assert.equal(defaultBanner.top_offset_ratio, 0.9);
-    assert.equal(defaultBanner.show_title, false);
-    assert.equal(defaultBanner.font_size, 15.0);
-    const defaultApps = asDict(defaultBannerPlist.apps, 'postinst banner.plist apps');
-    assert.equal(asDict(defaultApps['com.apple.MobileSMS'], 'MobileSMS override').show_title, true);
-    assert.equal(asDict(defaultApps['com.apple.mobileslideshow'], 'mobileslideshow override').font_size, 5.0);
+    assert.ok(
+      postinstText.includes('mv -f /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.plist.bak'),
+      'DEBIAN/postinst missing legacy banner.plist -> banner.plist.bak backup cleanup'
+    );
+    assert.ok(!postinstText.includes('PLIST_EOF'), 'DEBIAN/postinst must no longer emit banner.plist');
+    assert.ok(!postinstText.includes('> /var/mobile/Library/IMBridge/banner.plist'), 'DEBIAN/postinst must not write banner.plist');
+    assert.ok(!postinstText.includes('<key>banner</key>'), 'DEBIAN/postinst must not contain plist XML template');
     assert.ok(postinstText.includes('/var/mobile/Library/IMBridge/banner.json'), 'DEBIAN/postinst missing /var/mobile/Library/IMBridge/banner.json initialization');
     const jsonMatch = /<<'JSON_EOF'\r?\n([\s\S]*?)\r?\nJSON_EOF/.exec(postinstText);
     assert.ok(jsonMatch, 'DEBIAN/postinst missing JSON_EOF heredoc');
@@ -530,8 +513,8 @@ function verifyDeb(): void {
     assert.equal(defaultBannerJson.apps?.['com.apple.MobileSMS']?.show_title, true);
     assert.equal(defaultBannerJson.apps?.['com.apple.mobileslideshow']?.font_size, 5);
     assert.ok(
-      postinstText.includes('chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.json'),
-      'DEBIAN/postinst missing 0644 permission for banner.plist and banner.json'
+      postinstText.includes('chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.json'),
+      'DEBIAN/postinst missing 0644 permission for banner.json'
     );
     assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
     assert.ok(postinstText.includes('chown -R root:wheel /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle'), 'DEBIAN/postinst missing bundle chown root:wheel');

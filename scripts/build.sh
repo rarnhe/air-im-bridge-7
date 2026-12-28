@@ -250,44 +250,12 @@ fi
 if [ ! -f /var/mobile/Library/IMBridge/state ]; then
     printf "0" > /var/mobile/Library/IMBridge/state
 fi
-if [ ! -f /var/mobile/Library/IMBridge/banner.plist ] || ! grep -q "<key>banner</key>" /var/mobile/Library/IMBridge/banner.plist 2>/dev/null || ! grep -q "<key>top_offset_ratio</key>" /var/mobile/Library/IMBridge/banner.plist 2>/dev/null; then
-    if [ -f /var/mobile/Library/IMBridge/banner.plist ]; then
-        cp -f /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.plist.bak 2>/dev/null || true
-    fi
-    cat > /var/mobile/Library/IMBridge/banner.plist <<'PLIST_EOF'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>banner</key>
-  <dict>
-    <key>top_offset_ratio</key>
-    <real>0.9</real>
-    <key>show_title</key>
-    <false/>
-    <key>font_size</key>
-    <real>15.0</real>
-  </dict>
-  <key>apps</key>
-  <dict>
-    <key>com.apple.MobileSMS</key>
-    <dict>
-      <key>show_title</key>
-      <true/>
-    </dict>
-    <key>com.apple.mobileslideshow</key>
-    <dict>
-      <key>font_size</key>
-      <real>5.0</real>
-    </dict>
-  </dict>
-</dict>
-</plist>
-PLIST_EOF
+if [ -f /var/mobile/Library/IMBridge/banner.plist ]; then
+    mv -f /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.plist.bak 2>/dev/null || true
 fi
 rm -rf /var/mobile/MessageBridge
 
-if [ ! -f /var/mobile/Library/IMBridge/banner.json ] || ! grep -q '"top_offset_ratio"' /var/mobile/Library/IMBridge/banner.json 2>/dev/null; then
+if [ ! -f /var/mobile/Library/IMBridge/banner.json ]; then
     cat > /var/mobile/Library/IMBridge/banner.json <<'JSON_EOF'
 {
   "banner": {
@@ -309,7 +277,7 @@ fi
 
 chown -R mobile:mobile /var/mobile/Library/IMBridge 2>/dev/null || true
 chmod 0755 /var/mobile/Library/IMBridge 2>/dev/null || true
-chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.json 2>/dev/null || true
+chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.json 2>/dev/null || true
 chown root:wheel \
     /Library/LaunchDaemons/com.local.imbridged.plist \
     /usr/local/bin/imbridged \

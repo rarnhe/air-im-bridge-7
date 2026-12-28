@@ -254,7 +254,7 @@ static void test_quiet_activation_without_spam_messages(void) {
     pthread_mutex_destroy(&cap.mu);
 
     unlink(ctx.state_path);
-    unlink(ctx.banner_plist_path);
+    unlink(ctx.banner_json_path);
     rmdir(tmpdir);
 }
 
@@ -299,8 +299,8 @@ static void test_applications_scanner_and_reverse_resolve(void) {
     rmdir(appsdir);
 }
 
-static void test_dual_layer_banner_plist_json_and_uplink(void) {
-    char tmpdir[] = "/tmp/imb_banner_plist_XXXXXX";
+static void test_dual_layer_banner_json_and_uplink(void) {
+    char tmpdir[] = "/tmp/imb_banner_json_XXXXXX";
     char appsdir[] = "/tmp/imb_apps_uplink_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
     assert(mkdtemp(appsdir) != NULL);
@@ -322,46 +322,24 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(store.apps[1].field_mask == MB_BANNER_FIELD_FONT_SIZE);
     assert(approx_eq(store.apps[1].font_size, 5.0));
 
-    char plist_path[600];
-    assert(mb_build_path(plist_path, sizeof(plist_path), tmpdir, MB_BANNER_PLIST_FILENAME) == 0);
-    assert(mb_write_banner_plist(plist_path, &store) == 0);
+    char json_path[600];
+    assert(mb_build_path(json_path, sizeof(json_path), tmpdir, MB_BANNER_JSON_FILE) == 0);
+    assert(mb_write_banner_json(json_path, &store) == 0);
 
-    FILE *fp = fopen(plist_path, "r");
+    FILE *fp = fopen(json_path, "r");
     assert(fp != NULL);
-    char xml[4096];
-    size_t xr = fread(xml, 1, sizeof(xml) - 1, fp);
+    char raw_json[4096];
+    size_t jr = fread(raw_json, 1, sizeof(raw_json) - 1, fp);
     fclose(fp);
-    xml[xr] = '\0';
-    assert(strstr(xml, "<key>banner</key>") != NULL);
-    assert(strstr(xml, "<key>top_offset_ratio</key>") != NULL);
-    assert(strstr(xml, "<key>apps</key>") != NULL);
-    assert(strstr(xml, "<key>com.apple.MobileSMS</key>") != NULL);
-    assert(strstr(xml, "<key>com.apple.mobileslideshow</key>") != NULL);
-    assert(strstr(xml, "<false/>") != NULL);
-    assert(strstr(xml, "<true/>") != NULL);
-    assert(strstr(xml, "<bool>") == NULL);
-
-    /* Standard example banner.json side-by-side with banner.plist */
-    char example_json_path[600];
-    assert(mb_build_path(example_json_path, sizeof(example_json_path), tmpdir, MB_BANNER_EXAMPLE_JSON_FILE) == 0);
-    assert(mb_write_banner_example_json(example_json_path) == 0);
-    fp = fopen(example_json_path, "r");
-    assert(fp != NULL);
-    char ex_json[2048];
-    size_t ejr = fread(ex_json, 1, sizeof(ex_json) - 1, fp);
-    fclose(fp);
-    ex_json[ejr] = '\0';
-    assert(strstr(ex_json, "\"banner\"") != NULL);
-    assert(strstr(ex_json, "\"top_offset_ratio\": 0.9") != NULL);
-    assert(strstr(ex_json, "\"show_title\": false") != NULL);
-    assert(strstr(ex_json, "\"font_size\": 15.0") != NULL);
-    assert(strstr(ex_json, "\"com.apple.MobileSMS\"") != NULL);
-    assert(strstr(ex_json, "\"show_title\": true") != NULL);
-    assert(strstr(ex_json, "\"com.apple.mobileslideshow\"") != NULL);
-    assert(strstr(ex_json, "\"font_size\": 5") != NULL);
+    raw_json[jr] = '\0';
+    assert(strstr(raw_json, "\"banner\"") != NULL);
+    assert(strstr(raw_json, "\"top_offset_ratio\"") != NULL);
+    assert(strstr(raw_json, "\"apps\"") != NULL);
+    assert(strstr(raw_json, "\"com.apple.MobileSMS\"") != NULL);
+    assert(strstr(raw_json, "\"com.apple.mobileslideshow\"") != NULL);
 
     mb_banner_store_t loaded;
-    assert(mb_read_banner_plist(plist_path, &loaded) == 0);
+    assert(mb_read_banner_json(json_path, &loaded) == 0);
     assert(approx_eq(loaded.banner.top_offset_ratio, 0.9));
     assert(loaded.banner.show_title == 0);
     assert(approx_eq(loaded.banner.font_size, 15.0));
@@ -371,17 +349,22 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(loaded.apps[1].field_mask == MB_BANNER_FIELD_FONT_SIZE);
     assert(approx_eq(loaded.apps[1].font_size, 5.0));
 
+    /* Corrupted banner.json must return error rather than silently succeeding */
+    char bad_json_path[600];
+    assert(mb_build_path(bad_json_path, sizeof(bad_json_path), tmpdir, "bad_banner.json") == 0);
+    fp = fopen(bad_json_path, "w");
+    assert(fp != NULL);
+    fprintf(fp, "{broken_json");
+    fclose(fp);
+    mb_banner_store_t bad_loaded;
+    assert(mb_read_banner_json(bad_json_path, &bad_loaded) != 0);
+    unlink(bad_json_path);
+
     mb_app_registry_t reg;
     assert(mb_scan_applications_dir(appsdir, &reg) == 0);
 
-    /* Example banner.json itself must be accepted cleanly by mb_apply_banner_store_json */
-    char err_buf[256] = {0};
-    mb_banner_store_t example_parsed;
-    mb_banner_store_init(&example_parsed);
-    assert(mb_apply_banner_store_json(&example_parsed, &reg, ex_json, ejr, err_buf, sizeof(err_buf)) == 0);
-    assert(approx_eq(example_parsed.apps[1].font_size, 5.0));
-
     /* Partial fenced JSON update with app icon name resolution preserves untouched fields */
+    char err_buf[256] = {0};
     const char *fenced =
         "```json\n"
         "{\"banner\": {\"top_offset_ratio\": 0.8}, "
@@ -390,7 +373,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(mb_apply_banner_store_json(&loaded, &reg, fenced, strlen(fenced), err_buf, sizeof(err_buf)) == 0);
     assert(approx_eq(loaded.banner.top_offset_ratio, 0.8));
     assert(loaded.banner.show_title == 0);
-    assert(approx_eq(loaded.apps[0].font_size, 15.0) || loaded.apps[0].field_mask == (MB_BANNER_FIELD_SHOW_TITLE | MB_BANNER_FIELD_FONT_NAME));
+    assert(loaded.apps[0].field_mask == (MB_BANNER_FIELD_SHOW_TITLE | MB_BANNER_FIELD_FONT_NAME));
     assert(loaded.apps[0].show_title == 1);
     assert(strcmp(loaded.apps[0].font_name, "HelveticaNeue") == 0);
     assert(approx_eq(loaded.apps[1].font_size, 12.0));
@@ -401,7 +384,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     assert(approx_eq(loaded.banner.top_offset_ratio, 0.8));
     assert(mb_apply_banner_store_json(&loaded, &reg, "{\"unknown_key\": 1}", 18, err_buf, sizeof(err_buf)) == -1);
 
-    /* Full HTTP POST /uplink flow with unified imbridge@air recipient */
+    /* Full HTTP POST /uplink flow with unified imbridge@air recipient reading/writing banner.json */
     mb_daemon_config_t dcfg;
     mb_daemon_config_init(&dcfg);
     snprintf(dcfg.bridge_dir, sizeof(dcfg.bridge_dir), "%s", tmpdir);
@@ -456,7 +439,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     mb_daemon_handle_http_request(&ctx, &head, req_buf + head.body_offset, strlen(apps_body), &resp);
     assert(resp.status_code == 200);
 
-    /* 2. "get" query -> replies with dual-layer JSON */
+    /* 2. "get" query -> replies with dual-layer JSON read directly from banner.json */
     const char *get_body = "{\"recipient\":\"iMessage;-;IMBridge@Air\",\"text\":\"get\"}";
     rlen = snprintf(req_buf, sizeof(req_buf),
                     "POST /uplink HTTP/1.1\r\nContent-Length: %zu\r\n\r\n%s",
@@ -465,7 +448,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     mb_daemon_handle_http_request(&ctx, &head, req_buf + head.body_offset, strlen(get_body), &resp);
     assert(resp.status_code == 200);
 
-    /* 3. Dual-layer JSON with Chinese app display name ("照片") -> updates banner.plist and replies "收到！" */
+    /* 3. Dual-layer JSON with Chinese app display name ("照片") -> updates banner.json and replies "收到！" */
     const char *upd_body =
         "{\"recipient\":\"SMS;-;imbridge@air\",\"text\":\"```json\\n{\\\"banner\\\":{\\\"top_offset_ratio\\\":0.75},\\\"apps\\\":{\\\"照片\\\":{\\\"font_size\\\":11}}}\\n```\"}";
     rlen = snprintf(req_buf, sizeof(req_buf),
@@ -513,7 +496,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     pthread_mutex_unlock(&cap.mu);
 
     mb_banner_store_t verified;
-    assert(mb_read_banner_plist(plist_path, &verified) == 0);
+    assert(mb_read_banner_json(json_path, &verified) == 0);
     assert(approx_eq(verified.banner.top_offset_ratio, 0.75));
     assert(verified.count == 2);
     assert(verified.apps[0].show_title == 1);
@@ -522,8 +505,7 @@ static void test_dual_layer_banner_plist_json_and_uplink(void) {
     mb_daemon_ctx_shutdown(&ctx);
     pthread_mutex_destroy(&cap.mu);
     unsetenv("IMBRIDGE_APPS_DIR");
-    unlink(plist_path);
-    unlink(example_json_path);
+    unlink(json_path);
     rmdir(tmpdir);
     remove_mock_app(appsdir, "MobileSlideShow.app");
     remove_mock_app(appsdir, "MobileSMS.app");
@@ -568,7 +550,7 @@ int main(void) {
     test_bridge_recipient_and_json_helpers();
     test_quiet_activation_without_spam_messages();
     test_applications_scanner_and_reverse_resolve();
-    test_dual_layer_banner_plist_json_and_uplink();
+    test_dual_layer_banner_json_and_uplink();
     test_tcp_line_delivery();
     printf("[PASS] test_daemon_core: all assertions passed.\n");
     return 0;

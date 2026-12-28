@@ -187,171 +187,30 @@ static NSString *NSUTF8Str(const char *s) {
 
 @end
 
-#pragma mark - Banner Plist & /Applications Registry Foundation Helpers
+#pragma mark - Banner JSON & /Applications Registry Foundation Helpers
 
-static void ParseFoundationBannerFields(NSDictionary *sub,
-                                        mb_banner_defaults_t *defaultsOut,
-                                        mb_banner_app_override_t *overrideOut) {
-    if (![sub isKindOfClass:[NSDictionary class]]) return;
-
-    id ratioObj = sub[@"top_offset_ratio"];
-    if ([ratioObj respondsToSelector:@selector(doubleValue)]) {
-        double v = [ratioObj doubleValue];
-        if (v >= 0.0 && v <= 1.0) {
-            if (defaultsOut) defaultsOut->top_offset_ratio = v;
-            if (overrideOut) {
-                overrideOut->top_offset_ratio = v;
-                overrideOut->field_mask |= MB_BANNER_FIELD_TOP_OFFSET_RATIO;
-            }
-        }
-    }
-
-    id titleObj = sub[@"show_title"] ?: sub[@"title"];
-    if ([titleObj respondsToSelector:@selector(boolValue)]) {
-        int b = [titleObj boolValue] ? 1 : 0;
-        if (defaultsOut) defaultsOut->show_title = b;
-        if (overrideOut) {
-            overrideOut->show_title = b;
-            overrideOut->field_mask |= MB_BANNER_FIELD_SHOW_TITLE;
-        }
-    }
-
-    id sizeObj = sub[@"font_size"];
-    if ([sizeObj respondsToSelector:@selector(doubleValue)]) {
-        double v = [sizeObj doubleValue];
-        if (v >= 0.0) {
-            if (defaultsOut) defaultsOut->font_size = v;
-            if (overrideOut) {
-                overrideOut->font_size = v;
-                overrideOut->field_mask |= MB_BANNER_FIELD_FONT_SIZE;
-            }
-        }
-    }
-
-    id fontObj = sub[@"font_name"];
-    if ([fontObj isKindOfClass:[NSString class]]) {
-        const char *fstr = [(NSString *)fontObj UTF8String];
-        if (fstr && strlen(fstr) < 64) {
-            if (defaultsOut) {
-                snprintf(defaultsOut->font_name, sizeof(defaultsOut->font_name), "%s", fstr);
-            }
-            if (overrideOut) {
-                snprintf(overrideOut->font_name, sizeof(overrideOut->font_name), "%s", fstr);
-                overrideOut->field_mask |= MB_BANNER_FIELD_FONT_NAME;
-            }
-        }
-    }
-}
-
-static void EnsureBannerPlistReadableAsXML(mb_daemon_ctx_t *ctx) {
-    if (!ctx || ctx->banner_plist_path[0] == '\0') return;
+static void EnsureBannerJsonExists(mb_daemon_ctx_t *ctx) {
+    if (!ctx || ctx->banner_json_path[0] == '\0') return;
 
     pthread_mutex_lock(&ctx->banner_mu);
-    NSString *path = NSUTF8Str(ctx->banner_plist_path);
-    if (access(ctx->banner_plist_path, F_OK) != 0) {
+    NSString *path = NSUTF8Str(ctx->banner_json_path);
+    if (access(ctx->banner_json_path, F_OK) != 0) {
         mb_banner_store_t defaultStore;
         mb_banner_store_init(&defaultStore);
-        if (mb_write_banner_plist(ctx->banner_plist_path, &defaultStore) == 0) {
-            AppendLogNS([NSString stringWithFormat:@"Initialized default dual-layer banner.plist at %@", path]);
-        } else {
-            AppendLogNS([NSString stringWithFormat:@"Failed to initialize banner.plist at %@: %@",
-                         path, NSUTF8Str(strerror(errno))]);
-        }
-        pthread_mutex_unlock(&ctx->banner_mu);
-        return;
-    }
-
-    NSError *readErr = nil;
-    NSData *rawData = [NSData dataWithContentsOfFile:path options:0 error:&readErr];
-    if (!rawData) {
-        AppendLogNS([NSString stringWithFormat:@"Failed to read banner.plist at %@: %@",
-                     path, readErr.localizedDescription ?: @"unknown error"]);
-        pthread_mutex_unlock(&ctx->banner_mu);
-        return;
-    }
-
-    BOOL isBinaryPlist = (rawData.length >= 6 && memcmp(rawData.bytes, "bplist", 6) == 0);
-    mb_banner_store_t cStore;
-    int cParseRc = isBinaryPlist ? -1 : mb_read_banner_plist(ctx->banner_plist_path, &cStore);
-    if (!isBinaryPlist && cParseRc == 0) {
-        pthread_mutex_unlock(&ctx->banner_mu);
-        return;
-    }
-
-    NSPropertyListFormat fmt = NSPropertyListXMLFormat_v1_0;
-    NSError *parseErr = nil;
-    id plistObj = [NSPropertyListSerialization propertyListWithData:rawData
-                                                            options:NSPropertyListImmutable
-                                                             format:&fmt
-                                                              error:&parseErr];
-    if (![plistObj isKindOfClass:[NSDictionary class]]) {
-        AppendLogNS([NSString stringWithFormat:@"Failed to parse banner.plist at %@ (%@): %@",
-                     path,
-                     isBinaryPlist ? @"bplist00" : @"xml",
-                     parseErr.localizedDescription ?: @"root is not NSDictionary"]);
-        pthread_mutex_unlock(&ctx->banner_mu);
-        return;
-    }
-
-    NSDictionary *rootDict = (NSDictionary *)plistObj;
-    id bannerObj = rootDict[@"banner"];
-    id appsObj = rootDict[@"apps"];
-
-    mb_banner_store_t convertedStore;
-    if (![bannerObj isKindOfClass:[NSDictionary class]] && ![appsObj isKindOfClass:[NSDictionary class]]) {
-        mb_banner_store_init(&convertedStore);
-        if (mb_write_banner_plist(ctx->banner_plist_path, &convertedStore) == 0) {
-            AppendLogNS([NSString stringWithFormat:@"Migrated legacy banner.plist to dual-layer XML at %@", path]);
-        } else {
-            AppendLogNS([NSString stringWithFormat:@"Failed to migrate legacy banner.plist at %@", path]);
-        }
-        pthread_mutex_unlock(&ctx->banner_mu);
-        return;
-    }
-
-    memset(&convertedStore, 0, sizeof(convertedStore));
-    mb_banner_defaults_init(&convertedStore.banner);
-    if ([bannerObj isKindOfClass:[NSDictionary class]]) {
-        ParseFoundationBannerFields((NSDictionary *)bannerObj, &convertedStore.banner, NULL);
-    }
-    if ([appsObj isKindOfClass:[NSDictionary class]]) {
-        NSDictionary *appsDict = (NSDictionary *)appsObj;
-        for (id rawKey in appsDict) {
-            if (![rawKey isKindOfClass:[NSString class]]) continue;
-            id rawVal = appsDict[rawKey];
-            if (![rawVal isKindOfClass:[NSDictionary class]]) continue;
-            const char *appCStr = [(NSString *)rawKey UTF8String];
-            if (!appCStr || appCStr[0] == '\0') continue;
-            mb_banner_app_override_t *ov = mb_banner_store_upsert(&convertedStore, appCStr);
-            if (!ov) continue;
-            ParseFoundationBannerFields((NSDictionary *)rawVal, NULL, ov);
-        }
-    }
-
-    if (mb_write_banner_plist(ctx->banner_plist_path, &convertedStore) == 0) {
-        AppendLogNS([NSString stringWithFormat:@"Converted %@ banner.plist (%lu app overrides) to standard XML at %@",
-                     isBinaryPlist ? @"binary (bplist00)" : @"Foundation",
-                     (unsigned long)convertedStore.count,
-                     path]);
-    } else {
-        AppendLogNS([NSString stringWithFormat:@"Failed to convert banner.plist at %@ to standard XML (apps=%lu)",
-                     path, (unsigned long)convertedStore.count]);
-    }
-    pthread_mutex_unlock(&ctx->banner_mu);
-}
-
-static void EnsureBannerExampleJSONExists(mb_daemon_ctx_t *ctx) {
-    if (!ctx || ctx->banner_example_json_path[0] == '\0') return;
-
-    pthread_mutex_lock(&ctx->banner_mu);
-    if (access(ctx->banner_example_json_path, F_OK) != 0) {
-        NSString *path = NSUTF8Str(ctx->banner_example_json_path);
-        if (mb_write_banner_example_json(ctx->banner_example_json_path) == 0) {
-            AppendLogNS([NSString stringWithFormat:@"Initialized example banner.json at %@", path]);
+        if (mb_write_banner_json(ctx->banner_json_path, &defaultStore) == 0) {
+            AppendLogNS([NSString stringWithFormat:@"Initialized default banner.json at %@", path]);
         } else {
             AppendLogNS([NSString stringWithFormat:@"Failed to initialize banner.json at %@: %@",
                          path, NSUTF8Str(strerror(errno))]);
         }
+        pthread_mutex_unlock(&ctx->banner_mu);
+        return;
+    }
+
+    mb_banner_store_t existing;
+    if (mb_read_banner_json(ctx->banner_json_path, &existing) != 0) {
+        AppendLogNS([NSString stringWithFormat:@"Failed to read or parse banner.json at %@ (err=%@)",
+                     path, NSUTF8Str(strerror(errno))]);
     }
     pthread_mutex_unlock(&ctx->banner_mu);
 }
@@ -674,10 +533,10 @@ static void BridgeLogCallback(const char *line, void *userdata) {
 
                 mb_http_request_head_t localHead = conn.reqHead;
                 if (strcmp(localHead.path, "/uplink") == 0) {
-                    EnsureBannerPlistReadableAsXML(&self->_core);
+                    EnsureBannerJsonExists(&self->_core);
                     RefreshAppRegistryWithFoundation(&self->_core);
                 } else if (strcmp(localHead.path, "/trigger") == 0) {
-                    EnsureBannerPlistReadableAsXML(&self->_core);
+                    EnsureBannerJsonExists(&self->_core);
                 }
                 mb_http_response_t resp;
                 mb_daemon_handle_http_request(&self->_core, &localHead, bodyPtr, bodyLen, &resp);
@@ -860,7 +719,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
                 ? (rawState != 0 ? 1 : 0)
                 : mb_read_state(strong->_core.state_path);
             if (target != 0) {
-                EnsureBannerPlistReadableAsXML(&strong->_core);
+                EnsureBannerJsonExists(&strong->_core);
             }
             mb_daemon_handle_toggle_sync(&strong->_core, target);
         });
@@ -874,7 +733,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
             (void)token;
             MBBridgeDaemon *strong = weakSelf;
             if (!strong) return;
-            EnsureBannerPlistReadableAsXML(&strong->_core);
+            EnsureBannerJsonExists(&strong->_core);
             mb_daemon_trigger_activation(&strong->_core, 1);
         });
     if (startStatus != NOTIFY_STATUS_OK) {
@@ -910,8 +769,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
     }
     ConfigureLogger(self->_core.log_path);
     unlink(self->_core.notify_plist_path);
-    EnsureBannerPlistReadableAsXML(&self->_core);
-    EnsureBannerExampleJSONExists(&self->_core);
+    EnsureBannerJsonExists(&self->_core);
     RefreshAppRegistryWithFoundation(&self->_core);
 
     int lockFD = -1;

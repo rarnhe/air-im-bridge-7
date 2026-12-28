@@ -29,8 +29,7 @@ extern "C" {
 #define MB_PID_FILENAME                    "imbridged.pid"
 #define MB_STATE_FILENAME                  "state"
 #define MB_NOTIFY_PLIST_FILENAME           "notify.plist"
-#define MB_BANNER_PLIST_FILENAME           "banner.plist"
-#define MB_BANNER_EXAMPLE_JSON_FILE        "banner.json"
+#define MB_BANNER_JSON_FILE                "banner.json"
 #define MB_LOG_FILENAME                    "imbridged.log"
 
 #define MB_DEFAULT_BRIDGE_HANDLE           "imbridge@air"
@@ -154,8 +153,7 @@ struct mb_daemon_ctx {
     char pid_path[576];
     char state_path[576];
     char notify_plist_path[576];
-    char banner_plist_path[576];
-    char banner_example_json_path[576];
+    char banner_json_path[576];
     char log_path[576];
 
     pthread_mutex_t mu;
@@ -214,16 +212,15 @@ int mb_format_app_registry_list(const mb_app_registry_t *reg,
                                 char *out,
                                 size_t out_cap);
 
-/* Dual-layer banner.plist & JSON configuration helpers */
+/* Dual-layer banner.json configuration helpers */
 void mb_banner_defaults_init(mb_banner_defaults_t *defaults);
 void mb_banner_app_override_init(mb_banner_app_override_t *ov, const char *app_name);
 void mb_banner_store_init(mb_banner_store_t *store);
 int mb_banner_store_find_index(const mb_banner_store_t *store, const char *app_name);
 mb_banner_app_override_t *mb_banner_store_upsert(mb_banner_store_t *store, const char *app_name);
 int mb_banner_store_remove(mb_banner_store_t *store, const char *app_name);
-int mb_read_banner_plist(const char *plist_path, mb_banner_store_t *out_store);
-int mb_write_banner_plist(const char *plist_path, const mb_banner_store_t *store);
-int mb_write_banner_example_json(const char *path);
+int mb_read_banner_json(const char *json_path, mb_banner_store_t *out_store);
+int mb_write_banner_json(const char *json_path, const mb_banner_store_t *store);
 int mb_format_banner_store_json(const mb_banner_store_t *store,
                                 char *out,
                                 size_t out_cap);

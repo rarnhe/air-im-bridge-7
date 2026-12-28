@@ -385,6 +385,7 @@ function assertProtocolAlignment(): void {
   for (const srcFile of walkFiles(SRC_DIR, new Set())) {
     const srcContent = fs.readFileSync(srcFile, 'utf8');
     assert.ok(!srcContent.includes('object_setIvar'), `Forbidden unsafe object_setIvar in ${srcFile}`);
+    assert.ok(!srcContent.includes('banner' + '.plist'), `Deprecated banner.plist reference must not appear in ${srcFile}`);
   }
 
   assert.ok(tweakM.includes('SBBannerController'));
@@ -399,7 +400,8 @@ function assertProtocolAlignment(): void {
   assert.ok(tweakM.includes('_updateCloseBoxAnimated:'));
   assert.ok(tweakM.includes('SBAlertItemsController'));
   assert.ok(tweakM.includes('imb_should_suppress_imessage_alert'));
-  assert.ok(tweakM.includes('banner.plist'));
+  assert.ok(tweakM.includes('banner.json'));
+  assert.ok(tweakM.includes('NSJSONSerialization'));
   assert.ok(tweakM.includes('imb_banner_store_resolve'));
   assert.ok(tweakM.includes('top_offset_ratio'));
   assert.ok(tweakM.includes('imb_banner_compute_centered_text_rect'));
