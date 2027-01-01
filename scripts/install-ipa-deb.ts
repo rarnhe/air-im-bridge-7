@@ -194,14 +194,14 @@ function waitForPort(host: string, port: number, iproxyExitPromise: Promise<numb
 }
 
 async function installDeb(iproxyBin: string, id: string, debPath: string): Promise<void> {
-    const remote =
-      'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"; set -e; umask 077; pkg=$(mktemp /tmp/airimessage7.XXXXXX); trap \'rm -f "$pkg"\' EXIT; cat > "$pkg"; dpkg -i "$pkg"; dpkg-query -W -f=\'${Status}\\n\' ' +
-      DEB_PACKAGE_ID +
-      ' | grep -Fx "install ok installed"; launchctl list | grep -F ' +
-      DAEMON_LABEL;
+  const remote =
+    'export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"; set -e; umask 077; pkg=$(mktemp /tmp/airimessage7.XXXXXX); trap \'rm -f "$pkg"\' EXIT; cat > "$pkg"; dpkg -i "$pkg"; dpkg-query -W -f=\'${Status}\\n\' ' +
+    DEB_PACKAGE_ID +
+    ' | grep -Fx "install ok installed"; launchctl list | grep -F ' +
+    DAEMON_LABEL;
 
-    console.log(`==> Streaming DEB over SSH (${sshBin}) and verifying ${DAEMON_LABEL}...`);
-    await runDebCommand(iproxyBin, id, remote, debPath);
+  console.log(`==> Streaming DEB over SSH and verifying ${DAEMON_LABEL}...`);
+  await runDebCommand(iproxyBin, id, remote, debPath);
 }
 
 export async function runDebCommand(iproxyBin: string, id: string, remote: string, debPath?: string): Promise<void> {
