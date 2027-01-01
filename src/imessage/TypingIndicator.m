@@ -10,6 +10,8 @@
 - (id)collectionViewController;
 - (id)collectionView;
 - (id)guid;
+- (id)plainBody;
+- (id)fileTransferGUIDs;
 - (id)IMMessage;
 - (id)_newInitialTypingIndicatorChatItem;
 - (id)message;
@@ -33,11 +35,14 @@
 
 // All lifecycle mutations run on the main queue. A delayed callback owns only its ticket.
 static __weak UIViewController *screen;
-static __weak id owner;
+static id owner;
 static id ownerChat, ownedMessage;
 static CALayer *indicator;
 static NSMutableSet *guids;
 static TypingState state;
+static CFTimeInterval began;
+static void Finish(NSString *reason);
+static void ReleaseMessage(void);
 
 static id Current(void) {
     if (!screen.isViewLoaded || !screen.view.window || ![screen respondsToSelector:@selector(conversation)]) return nil;
@@ -48,8 +53,32 @@ static id Chat(id conversation) {
     return [conversation respondsToSelector:@selector(chat)] ? [conversation chat] : nil;
 }
 
-static BOOL StillVisible(void) {
-    return owner && Current() == owner && Chat(owner) == ownerChat && IsBridgeEnabledNow();
+static NSString *Guid(id object) {
+    id guid = [object respondsToSelector:@selector(guid)] ? [object guid] : nil;
+    return [guid isKindOfClass:NSString.class] && [guid length] ? guid : nil;
+}
+
+static BOOL SameChat(id a, id b) {
+    return a && b && typing_same_chat(a == b, Guid(a).UTF8String, Guid(b).UTF8String);
+}
+
+// ChatKit may rebuild its conversation wrapper while applying the local receipt.
+static BOOL Reconcile(void) {
+    if (state.phase == TypingIdle) return NO;
+    if (!IsBridgeEnabledNow()) { Finish(@"disabled"); return NO; }
+    id current = Current();
+    id chat = Chat(current);
+    if (!SameChat(chat, ownerChat)) {
+        Finish(chat ? @"chat changed" : @"transcript hidden");
+        return NO;
+    }
+    if (current != owner || chat != ownerChat) {
+        ReleaseMessage();
+        owner = current;
+        ownerChat = chat;
+        MsgHookLog(@"typing: rebound same chat");
+    }
+    return YES;
 }
 
 static void Refresh(void) {
@@ -68,19 +97,21 @@ static void ReleaseMessage(void) {
 
 static void Finish(NSString *reason) {
     if (state.phase == TypingIdle) return;
+    TypingPhase phase = state.phase;
     state.phase = TypingIdle;
     ReleaseMessage();
     if ([indicator respondsToSelector:@selector(stopAnimation)]) [indicator stopAnimation];
     [indicator removeFromSuperlayer];
     indicator = nil;
-    MsgHookLog([@"typing end: " stringByAppendingString:reason]);
+    MsgHookLog([NSString stringWithFormat:@"typing end: %@ phase=%u elapsed=%.0fms", reason,
+                (unsigned)phase, (CACurrentMediaTime() - began) * 1000]);
     for (NSString *guid in guids) notify_post(TypingDone(guid).UTF8String);
     guids = nil;
     owner = nil;
     ownerChat = nil;
 }
 
-void CancelTyping(void) { Finish(@"cancelled"); }
+void CancelTyping(void) { Finish(@"disabled"); }
 
 static UICollectionView *Transcript(void) {
     id vc = [screen respondsToSelector:@selector(collectionViewController)] ? [screen collectionViewController] : nil;
@@ -104,6 +135,8 @@ static void PositionLayer(void) {
     CGSize size = indicator.bounds.size;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    if (bottom < size.height + 8 || bottom > CGRectGetMaxY(view.bounds))
+        bottom = CGRectGetMaxY(view.bounds) - 48;
     indicator.position = CGPointMake(12 + size.width / 2, bottom - 8 - size.height / 2);
     [CATransaction commit];
 }
@@ -114,8 +147,9 @@ static BOOL DisplayNativeLayer(void) {
     CALayer *layer = [[cls alloc] init];
     if (![layer respondsToSelector:@selector(startPulseAnimation)]) return NO;
     CGSize size = [cls respondsToSelector:@selector(defaultSize)] ? [cls defaultSize] : layer.bounds.size;
-    if (size.width <= 0 || size.height <= 0) return NO;
+    if (!(size.width > 0 && size.height > 0)) size = CGSizeMake(62, 36);
     layer.bounds = (CGRect){CGPointZero, size};
+    layer.zPosition = 1;
     indicator = layer;
     PositionLayer();
     [screen.view.layer addSublayer:layer];
@@ -157,22 +191,29 @@ static void TryConversation(void) {
 
 static void CheckDisplay(unsigned ticket) {
     if (ticket != state.generation || state.phase != TypingChecking) return;
-    if (!StillVisible() || HasOtherTyping()) { CancelTyping(); return; }
-    if (ownedMessage && HasVisibleCell()) {
+    if (!Reconcile()) return;
+    if (HasVisibleCell()) {
         if (!typing_move(&state, ticket, TypingChecking, TypingCell)) return;
         MsgHookLog(@"typing: native cell visible");
     } else {
         ReleaseMessage();
         if (ticket != state.generation || state.phase != TypingChecking) return;
-        if (!StillVisible() || HasOtherTyping() || HasVisibleCell()) { CancelTyping(); return; }
-        if (!DisplayNativeLayer()) { Finish(@"native layer unavailable"); return; }
-        if (!typing_move(&state, ticket, TypingChecking, TypingLayer)) return;
-        MsgHookLog(@"typing: native layer attached");
+        if (!Reconcile()) return;
+        // A delayed ChatKit update may have arrived during ReleaseMessage.
+        if (HasVisibleCell()) {
+            if (!typing_move(&state, ticket, TypingChecking, TypingCell)) return;
+            MsgHookLog(@"typing: native cell visible after refresh");
+        } else {
+            if (!DisplayNativeLayer()) { Finish(@"native layer unavailable"); return; }
+            if (!typing_move(&state, ticket, TypingChecking, TypingLayer)) return;
+            MsgHookLog([NSString stringWithFormat:@"typing: native layer attached frame=%@",
+                        NSStringFromCGRect(indicator.frame)]);
+        }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, typing_duration_ns(arc4random_uniform(1500))),
                    dispatch_get_main_queue(), ^{
         if (ticket != state.generation || state.phase == TypingIdle) return;
-        if (!StillVisible()) { CancelTyping(); return; }
+        if (!Reconcile()) return;
         if (!typing_move(&state, ticket, TypingLayer, TypingShrinking) &&
             !typing_move(&state, ticket, TypingCell, TypingShrinking)) return;
         if ([indicator respondsToSelector:@selector(startShrinkAnimation)]) [indicator startShrinkAnimation];
@@ -185,9 +226,10 @@ static void CheckDisplay(unsigned ticket) {
 
 static void Sent(id chat, id message, SEL selector, Class source) {
     if (!IsBridgeEnabledNow()) return;
-    if ([message respondsToSelector:@selector(IMMessage)]) message = [message IMMessage];
+    NSString *outerGuid = [Guid(message) copy];
+    if ([message respondsToSelector:@selector(IMMessage)]) message = [message IMMessage] ?: message;
     if ([message respondsToSelector:@selector(isTypingMessage)] && [message isTypingMessage]) return;
-    NSString *guid = [message respondsToSelector:@selector(guid)] ? [message guid] : nil;
+    NSString *guid = [Guid(message) copy];
     dispatch_async(dispatch_get_main_queue(), ^{
         static NSMutableDictionary *counts;
         if (!counts) counts = [NSMutableDictionary dictionary];
@@ -195,24 +237,31 @@ static void Sent(id chat, id message, SEL selector, Class source) {
         counts[key] = @([counts[key] unsignedIntegerValue] + 1);
         MsgHookLog([NSString stringWithFormat:@"typing send: %@ hit=%@", key, counts[key]]);
         id conversation = Current();
-        if (!chat || Chat(conversation) != chat || !IsBridgeEnabledNow()) {
+        if (!SameChat(Chat(conversation), chat) || !IsBridgeEnabledNow()) {
             MsgHookLog(@"typing: no matching visible conversation");
             return;
         }
-        if (ownerChat != chat || owner != conversation || state.phase == TypingShrinking) CancelTyping();
+        if (state.phase != TypingIdle && !SameChat(ownerChat, chat)) Finish(@"new chat send");
+        if (state.phase == TypingShrinking) Finish(@"new send during shrink");
         BOOL start = state.phase == TypingIdle;
         unsigned ticket = typing_begin(&state);
         if (start) {
+            began = CACurrentMediaTime();
             owner = conversation;
-            ownerChat = chat;
+            ownerChat = Chat(conversation);
+            MsgHookLog(@"typing: waiting 750ms");
             guids = [NSMutableSet set];
         }
-        if ([guid isKindOfClass:NSString.class] && guid.length) [guids addObject:guid];
+        if (guid) [guids addObject:guid];
+        if (outerGuid) [guids addObject:outerGuid];
         if (!start) return;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             if (!typing_move(&state, ticket, TypingWaiting, TypingChecking)) return;
-            if (!StillVisible() || HasOtherTyping() || HasVisibleCell()) { CancelTyping(); return; }
-            TryConversation();
+            if (!Reconcile()) return;
+            // An incomingTypingMessage can survive without any visible cell.
+            // Preserve it but still check for a real on-screen indicator.
+            if (!HasOtherTyping() && !HasVisibleCell()) TryConversation();
+            else MsgHookLog(@"typing: checking existing system indicator");
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
                 CheckDisplay(ticket);
             });
@@ -225,13 +274,27 @@ static void (*changed)(id,SEL,id), (*sendIM)(id,SEL,id), (*sendAdjusted)(id,SEL,
 static void (*sendCK)(id,SEL,id,BOOL), (*sendService)(id,SEL,id,id,BOOL);
 static BOOL (*incoming)(id,SEL,id);
 
+static void CheckScreenChange(void) {
+    if (state.phase == TypingIdle) return;
+    unsigned ticket = state.generation;
+    // Allow setConversation:nil followed by a replacement on this run loop.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (ticket != state.generation || state.phase == TypingIdle) return;
+        if (!Current() && state.phase == TypingWaiting) return; // recheck at 750 ms
+        if (Reconcile() && indicator && indicator.superlayer != screen.view.layer) {
+            PositionLayer();
+            [screen.view.layer addSublayer:indicator];
+        }
+    });
+}
+
 static void Appeared(id self, SEL cmd, BOOL animated) {
     appeared(self,cmd,animated);
-    if (screen != self) CancelTyping();
     screen = self;
+    CheckScreenChange();
 }
 static void Gone(id self, SEL cmd, BOOL animated) {
-    if (screen == self) { CancelTyping(); screen = nil; }
+    if (screen == self) { screen = nil; CheckScreenChange(); }
     gone(self,cmd,animated);
 }
 static void Layout(id self, SEL cmd) {
@@ -239,16 +302,47 @@ static void Layout(id self, SEL cmd) {
     if (screen == self && indicator) PositionLayer();
 }
 static void Changed(id self, SEL cmd, id next) {
-    if (screen == self && next != owner) CancelTyping();
     changed(self,cmd,next);
-    if ([self isViewLoaded] && [self view].window) screen = self;
+    if ([self isViewLoaded] && [self view].window) {
+        screen = self;
+        CheckScreenChange();
+    }
 }
+
+static BOOL HasContent(id message) {
+    id body = [message respondsToSelector:@selector(plainBody)] ? [message plainBody] : nil;
+    if ([body isKindOfClass:NSString.class] && [body length]) return YES;
+    id text = [message respondsToSelector:@selector(text)] ? [message text] : nil;
+    if (([text isKindOfClass:NSString.class] || [text isKindOfClass:NSAttributedString.class]) && [text length]) return YES;
+    id files = [message respondsToSelector:@selector(fileTransferGUIDs)] ? [message fileTransferGUIDs] : nil;
+    return [files isKindOfClass:NSArray.class] && [files count];
+}
+
+static void InspectIncoming(id chat, id item) {
+    if (state.phase == TypingIdle) return;
+    id message = [item respondsToSelector:@selector(IMMessage)] ? [item IMMessage] : item;
+    NSString *guid = Guid(message), *outerGuid = Guid(item);
+    BOOL known = [message respondsToSelector:@selector(isFromMe)];
+    BOOL local = known && [message isFromMe];
+    BOOL typing = [message respondsToSelector:@selector(isTypingMessage)] && [message isTypingMessage];
+    BOOL echo = (guid && [guids containsObject:guid]) || (outerGuid && [guids containsObject:outerGuid]);
+    TypingEvent event = typing_classify(SameChat(chat, ownerChat), message && message == ownedMessage,
+                                        echo, known, local, typing, HasContent(message));
+    if (event == TypingIgnoreUnrelated) return;
+    if (event == TypingPeerMessage) Finish(@"peer content");
+    else MsgHookLog([NSString stringWithFormat:@"typing: ignored callback class=%@ fromMe=%d guidMatch=%d typing=%d",
+                     NSStringFromClass([message class]), known ? (int)local : -1, echo, typing]);
+}
+
 static BOOL Incoming(id self, SEL cmd, id message) {
-    if ([NSThread isMainThread]) {
-        if (self == ownerChat && message != ownedMessage) CancelTyping();
-    } else dispatch_async(dispatch_get_main_queue(), ^{
-        if (self == ownerChat && message != ownedMessage) CancelTyping();
-    });
+    // An off-main callback must never cancel a later send in the same chat.
+    if ([NSThread isMainThread]) InspectIncoming(self, message);
+    else {
+        CFTimeInterval received = CACurrentMediaTime();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (received >= began) InspectIncoming(self, message);
+        });
+    }
     return incoming(self,cmd,message);
 }
 static void (*sendTranscript)(id,SEL,id);

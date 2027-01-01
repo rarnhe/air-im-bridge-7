@@ -40,3 +40,10 @@
 - 宿主机按清单同步原生头文件、Make 变量、应用 plist、DEB 控制信息、启动配置和 USB 安装常量。测试以只读模式检查同步结果。
 - CI 交叉编译阶段将 Bash 内的 node 调用设为返回 127，宿主仍以 Node 24 启动。产物检查读取实际 IPA 的显示名、版本和标识，验证 DEB 中清单指定的插件、过滤条件和守护进程，拒绝旧插件残留。
 - [当前提交的检查结果](https://github.com/rarnhe/air-imessage-7/pull/2/checks)包含 Windows 宿主与 Linux Theos 两种环境。未在用户的 Windows + WSL 组合或 iOS 7 真机执行。
+
+## 发送后立即撤回的回归
+
+真机原日志中两个会话各命中五个发送入口，随后在同一秒出现 cancelled，未出现 typing support。旧日志没有标识具体分支，无法确定实际触发源。
+
+- 本地 npm test 通过。使用日志中的两种会话模拟五个发送入口，分别验证同 GUID 回显、本人消息、空回执、未知方向、输入状态和其他会话不会被判为对方正文。验证真正来信、同会话重建和不同会话的区分。
+- 真机预期在 typing: waiting 750ms 后看到 native cell visible 或 native layer attached，随后 typing end: completed。提前结束时记录原因、阶段和耗时。未直接运行 iOS 7 的 ChatKit，测试不代表屏幕上已观察到动画。

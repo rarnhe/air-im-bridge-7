@@ -115,6 +115,31 @@ static void test_reachability_and_outgoing_account_policy(void) {
 
 #include "typing_core.h"
 
+static void test_typing_callback_sequence(void) {
+    // Replay the five nested sends, then exercise possible callbacks before 750 ms.
+    const char *chats[] = {"iMessage;-;config@airbanner7", "iMessage;-;airimessage7@air"};
+    for (unsigned c = 0; c < 2; ++c) {
+        TypingState s = {0};
+        unsigned ticket = typing_begin(&s);
+        for (unsigned hook = 1; hook < 5; ++hook) assert(typing_begin(&s) == ticket);
+        assert(typing_same_chat(false, chats[c], chats[c]));
+        assert(!typing_same_chat(false, chats[c], chats[1-c]));
+        assert(!typing_same_chat(false, NULL, NULL));
+        assert(!typing_same_chat(false, "", ""));
+        assert(typing_same_chat(true, NULL, NULL));
+        assert(typing_classify(true, false, true, true, false, false, true) == TypingIgnoreEcho);
+        assert(typing_classify(true, false, false, true, true, false, true) == TypingIgnoreEcho);
+        assert(typing_classify(true, true, false, true, false, false, true) == TypingIgnoreEcho);
+        assert(typing_classify(true, false, false, true, false, false, false) == TypingIgnoreStatus);
+        assert(typing_classify(true, false, false, false, false, false, true) == TypingIgnoreStatus);
+        assert(typing_classify(true, false, false, true, false, true, true) == TypingIgnoreStatus);
+        assert(typing_classify(false, false, false, true, false, false, true) == TypingIgnoreUnrelated);
+        assert(typing_move(&s, ticket, TypingWaiting, TypingChecking));
+        assert(typing_move(&s, ticket, TypingChecking, TypingLayer));
+        assert(typing_classify(true, false, false, true, false, false, true) == TypingPeerMessage);
+    }
+}
+
 static void test_typing(void) {
     TypingState s = {0};
     unsigned first = typing_begin(&s);
@@ -139,6 +164,7 @@ static void test_typing(void) {
 }
 
 int main(void) {
+    test_typing_callback_sequence();
     test_typing();
     test_account_activation_state_machine();
     assert(!strcmp(imb_config_account("iMessage;-;mailto:Config@AirVoice7", 45), "config@airvoice7"));

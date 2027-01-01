@@ -157,3 +157,7 @@ node dist\install-ipa-deb.ts deb
 - `ipa`：仅安装 `AirImessage7.ipa`
 - `deb`：仅安装 `com.local.airimessage7_1.0.0_iphoneos-arm.deb`
 - `-h` / `--help`：显示帮助信息
+
+### 输入提示提前结束时
+
+在日志中查找 `typing: waiting 750ms`。同一条消息被五个发送入口捕获时只启动一次。本人回显及状态回调会记录 `ignored callback`。若出现 `typing end`，请查看原因及毫秒耗时，`peer content` 表示对方来信，`chat changed` 表示切换会话，`transcript hidden` 表示聊天页不可见，`completed` 表示提示周期正常结束。单独的 `reply: typing ended` 仅表示配置服务收到结束通知。
