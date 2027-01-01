@@ -337,6 +337,7 @@ function verifyIpa(): void {
   const exeBuf = readZipEntryBuffer(zipBuf, entries, `Payload/${m.name}.app/${m.name}`);
   verifyArm64MachoBuffer(exeBuf, [MH_EXECUTE], `${m.name}.app/${m.name}`);
 
+  assert.ok(!exeBuf.includes("UIApplicationMain"));
   const infoBuf = readZipEntryBuffer(zipBuf, entries, `Payload/${m.name}.app/Info.plist`);
   const info = asDict(parsePlistXml(infoBuf.toString('utf8')), `Payload/${m.name}.app/Info.plist`);
   assert.equal(info.CFBundleIdentifier, m.bundleId);
@@ -527,7 +528,12 @@ function verifyDeb(): void {
 
     const mp = asDict(parsePlistXml(fs.readFileSync(msgPlist, 'utf8')), `${m.tweakName}.plist`);
     const mpFilter = asDict(mp.Filter, `${m.tweakName}.plist Filter`);
-    assert.ok(Array.isArray(mpFilter.Executables) && mpFilter.Executables.includes('MobileSMS'));
+    assert.deepEqual(mpFilter.Executables, ['MobileSMS','SpringBoard','imagent']);
+    assert.deepEqual(mpFilter.Bundles, ['com.apple.MobileSMS','com.apple.springboard']);
+    const binary = fs.readFileSync(msgDylib);
+    for (const symbol of ['CKTypingIndicatorLayer', 'startPulseAnimation', 'SBApplicationIcon', 'Icon-On-76@2x.png'])
+      assert.ok(binary.includes(symbol), symbol);
+    assert.ok(!binary.includes('SBBannerController'));
     assert.ok(Array.isArray(mpFilter.Executables) && mpFilter.Executables.includes('imagent'));
 
     const lp = asDict(parsePlistXml(fs.readFileSync(ldPlist, 'utf8')), `${m.daemonLabel}.plist`);

@@ -18,19 +18,13 @@
 #import "../ConfigChannel.h"
 #include "richtext_core.h"
 
-static const char *kNotifyToggle = APP_NOTIFY_PREFIX ".toggle";
-static const char *kNotifyStart  = APP_NOTIFY_PREFIX ".start";
-static const char *kNotifyStop   = APP_NOTIFY_PREFIX ".stop";
-
-static BOOL gBridgeEnabled = NO;
-static int gToggleToken = NOTIFY_TOKEN_INVALID;
-static int gToggleWatchToken = NOTIFY_TOKEN_INVALID;
-static int gStartWatchToken = NOTIFY_TOKEN_INVALID;
-static int gStopWatchToken = NOTIFY_TOKEN_INVALID;
-
+#import "Hooks.h"
+static const char *kNotifyState = APP_NOTIFY_PREFIX ".state";
+static int gStateToken = NOTIFY_TOKEN_INVALID;
+static int gStateWatch = NOTIFY_TOKEN_INVALID;
 static __weak id gActiveSession = nil;
 
-static void MsgHookLog(NSString *msg) {
+void MsgHookLog(NSString *msg) {
     if (!msg) return;
     const char *dir = imb_get_bridge_dir();
     NSString *logPath = [NSString stringWithFormat:@"%s/" APP_DAEMON_NAME ".log", dir];
@@ -46,32 +40,11 @@ static void MsgHookLog(NSString *msg) {
     fclose(fp);
 }
 
-static void RefreshBridgeStateFromDiskAndNotify(void) {
-    BOOL enabled = (imb_read_bridge_state_from_dir(NULL) != 0);
-    if (!enabled && gToggleToken != NOTIFY_TOKEN_INVALID) {
-        uint64_t val = 0;
-        if (notify_get_state(gToggleToken, &val) == NOTIFY_STATUS_OK && val != 0) {
-            enabled = YES;
-        }
-    }
-    gBridgeEnabled = enabled;
-}
-
-static BOOL IsBridgeEnabledNow(void) {
-    int disk = imb_read_bridge_state_from_dir(NULL);
-    if (disk != 0) {
-        gBridgeEnabled = YES;
-    } else if (gToggleToken != NOTIFY_TOKEN_INVALID) {
-        uint64_t val = 0;
-        if (notify_get_state(gToggleToken, &val) == NOTIFY_STATUS_OK) {
-            gBridgeEnabled = (val != 0);
-        } else {
-            gBridgeEnabled = NO;
-        }
-    } else {
-        gBridgeEnabled = NO;
-    }
-    return gBridgeEnabled;
+BOOL IsBridgeEnabledNow(void) {
+    uint64_t state = 0;
+    if (gStateToken != NOTIFY_TOKEN_INVALID && notify_get_state(gStateToken, &state) == NOTIFY_STATUS_OK && state)
+        return YES;
+    return imb_read_bridge_state_from_dir(NULL) != 0;
 }
 
 @interface NSObject (AirImessage7Private)
@@ -825,8 +798,6 @@ static BOOL hook_CKMessageEntryView_privShouldDisableSendButton(id self, SEL _cm
 
 static BOOL (*orig_IMChat_canSendMessage)(id, SEL, id) = NULL;
 static BOOL (*orig_IMChat_canSendTransfer)(id, SEL, id) = NULL;
-static void (*orig_IMChat_sendMessage)(id, SEL, id) = NULL;
-
 static BOOL hook_IMChat_canSendMessage(id self, SEL _cmd, id message) {
     if (IsBridgeEnabledNow()) return YES;
     return orig_IMChat_canSendMessage ? orig_IMChat_canSendMessage(self, _cmd, message) : NO;
@@ -835,108 +806,6 @@ static BOOL hook_IMChat_canSendMessage(id self, SEL _cmd, id message) {
 static BOOL hook_IMChat_canSendTransfer(id self, SEL _cmd, id transfer) {
     if (IsBridgeEnabledNow()) return YES;
     return orig_IMChat_canSendTransfer ? orig_IMChat_canSendTransfer(self, _cmd, transfer) : NO;
-}
-
-static NSString *ExtractChatIdentifier(id chat);
-static NSString *ExtractMessageText(id message);
-static NSString *ExtractMessageGuid(id message);
-
-@interface NSObject (AirTyping)
-- (id)_newInitialTypingIndicatorChatItem;
-- (void)_beginChatItemChanges;
-- (void)_appendChatItem:(id)item;
-- (void)_removeChatItem:(id)item;
-- (void)_endChatItemChanges;
-- (NSArray *)chatItems;
-- (id)conversation;
-- (id)chat;
-@end
-
-static NSString *TypingDone(NSString *guid) {
-    return [@APP_NOTIFY_PREFIX ".done." stringByAppendingString:guid];
-}
-
-// MobileSMS only. Keep a separate identity per chat and remove only our own item.
-static char typingKey, typingItemKey;
-static __weak id visibleTypingChat;
-
-static void EndTyping(id chat) {
-    if (!chat) return;
-    NSArray *pending = objc_getAssociatedObject(chat, &typingKey);
-    if (!pending) return;
-    id item = objc_getAssociatedObject(chat, &typingItemKey);
-    objc_setAssociatedObject(chat, &typingKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(chat, &typingItemKey, nil, OBJC_ASSOCIATION_ASSIGN);
-    if (visibleTypingChat == chat) visibleTypingChat = nil;
-    NSArray *items = item ? [chat chatItems] : nil;
-    if (items && [items indexOfObjectIdenticalTo:item] != NSNotFound) {
-        [chat _beginChatItemChanges];
-        [chat _removeChatItem:item];
-        [chat _endChatItemChanges];
-    }
-    for (NSString *key in pending) notify_post(TypingDone(key).UTF8String);
-}
-
-static void (*origSetConversation)(id, SEL, id);
-static void SetConversation(id controller, SEL cmd, id next) {
-    if (visibleTypingChat && [next respondsToSelector:@selector(chat)] && [next chat] != visibleTypingChat)
-        EndTyping(visibleTypingChat);
-    origSetConversation(controller, cmd, next);
-}
-
-static void (*origTranscriptGone)(id, SEL, BOOL);
-static void TranscriptGone(id controller, SEL cmd, BOOL animated) {
-    id current = [controller respondsToSelector:@selector(conversation)] ? [controller conversation] : nil;
-    if (visibleTypingChat && [current respondsToSelector:@selector(chat)] && [current chat] == visibleTypingChat)
-        EndTyping(visibleTypingChat);
-    origTranscriptGone(controller, cmd, animated);
-}
-
-static BOOL (*origIncoming)(id, SEL, id);
-static BOOL Incoming(id chat, SEL cmd, id message) {
-    if ([NSThread isMainThread]) EndTyping(chat);
-    else dispatch_async(dispatch_get_main_queue(), ^{ EndTyping(chat); });
-    return origIncoming(chat, cmd, message);
-}
-
-static void AnimateTyping(id chat, NSString *guid) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSMutableArray *pending = objc_getAssociatedObject(chat, &typingKey);
-        if (pending) { [pending addObject:guid]; return; }
-        EndTyping(visibleTypingChat);
-        visibleTypingChat = chat;
-        pending = [NSMutableArray arrayWithObject:guid];
-        objc_setAssociatedObject(chat, &typingKey, pending, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            if (objc_getAssociatedObject(chat, &typingKey) != pending) return;
-            id item = nil;
-            if (IsBridgeEnabledNow() && [chat respondsToSelector:@selector(_newInitialTypingIndicatorChatItem)] &&
-                [chat respondsToSelector:@selector(_beginChatItemChanges)] &&
-                [chat respondsToSelector:@selector(_endChatItemChanges)] &&
-                [chat respondsToSelector:@selector(_appendChatItem:)] &&
-                [chat respondsToSelector:@selector(_removeChatItem:)] &&
-                [chat respondsToSelector:@selector(chatItems)]) {
-                item = [chat _newInitialTypingIndicatorChatItem];
-                if (item) {
-                    [chat _beginChatItemChanges];
-                    objc_setAssociatedObject(chat, &typingItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                    [chat _appendChatItem:item];
-                    [chat _endChatItemChanges];
-                }
-            }
-            if (!item) MsgHookLog(@"Native typing item unavailable");
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (3000 + arc4random_uniform(1500)) * NSEC_PER_MSEC),
-                           dispatch_get_main_queue(), ^{
-                if (objc_getAssociatedObject(chat, &typingKey) == pending) EndTyping(chat);
-            });
-        });
-    });
-}
-
-static void hook_IMChat_sendMessage(id self, SEL _cmd, id message) {
-    if (orig_IMChat_sendMessage) orig_IMChat_sendMessage(self, _cmd, message);
-    if (gIsMobileSMS && IsBridgeEnabledNow() && ExtractMessageText(message).length)
-        AnimateTyping(self, ExtractMessageGuid(message));
 }
 
 /* ==================== Stage 1C: Markdown & Lightweight HTML Bubble Rendering ==================== */
@@ -1792,7 +1661,8 @@ static void QueueConfig(id session, NSString *sender, NSString *text, NSString *
     dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC);
     dispatch_async(requests, ^{
         // MobileSMS may have exited or used a different GUID. Never block imagent's main thread.
-        dispatch_semaphore_wait(done, deadline);
+        long timedOut = dispatch_semaphore_wait(done, deadline);
+        MsgHookLog(timedOut ? @"reply: typing timeout" : @"reply: typing ended");
         if (token != NOTIFY_TOKEN_INVALID) notify_cancel(token);
         if (!IsBridgeEnabledNow()) return;
         NSData *request = [NSJSONSerialization dataWithJSONObject:@{@"account":sender, @"text":text}
@@ -2354,25 +2224,14 @@ static void AirImessage7Init(void) {
     }
     gIsMobileSMS = isMobileSMS;
 
-    notify_register_check(kNotifyToggle, &gToggleToken);
-    RefreshBridgeStateFromDiskAndNotify();
-
-    notify_register_dispatch(kNotifyToggle, &gToggleWatchToken, dispatch_get_main_queue(), ^(int token) {
-        (void)token;
-        RefreshBridgeStateFromDiskAndNotify();
-    });
-    notify_register_dispatch(kNotifyStart, &gStartWatchToken, dispatch_get_main_queue(), ^(int token) {
-        (void)token;
-        gBridgeEnabled = YES;
-        if (!gIsMobileSMS) {
+    notify_register_check(kNotifyState, &gStateToken);
+    notify_register_dispatch(kNotifyState, &gStateWatch, dispatch_get_main_queue(), ^(int token) {
+        BOOL enabled = IsBridgeEnabledNow();
+        if (gIsMobileSMS && !enabled) CancelTyping();
+        if (!gIsMobileSMS && enabled) {
             HookAllLoadedSessionSubclasses();
             (void)FindActiveIMessageSession();
         }
-    });
-    notify_register_dispatch(kNotifyStop, &gStopWatchToken, dispatch_get_main_queue(), ^(int token) {
-        (void)token;
-        gBridgeEnabled = NO;
-        if (gIsMobileSMS) EndTyping(visibleTypingChat);
     });
 
     dlopen("/System/Library/PrivateFrameworks/IMFoundation.framework/IMFoundation", RTLD_LAZY);
@@ -2468,20 +2327,16 @@ static void AirImessage7Init(void) {
                              (IMP)hook_IMChat_canSendMessage, (IMP *)&orig_IMChat_canSendMessage);
         InstallHookIfPresent(imChatCls, NSSelectorFromString(@"canSendTransfer:"),
                              (IMP)hook_IMChat_canSendTransfer, (IMP *)&orig_IMChat_canSendTransfer);
-        if (isMobileSMS) {
-            InstallHookIfPresent(imChatCls, NSSelectorFromString(@"sendMessage:"),
-                                 (IMP)hook_IMChat_sendMessage, (IMP *)&orig_IMChat_sendMessage);
-        }
     }
 
     if (isMobileSMS) {
         dlopen("/System/Library/PrivateFrameworks/ChatKit.framework/ChatKit", RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/CommunicationsSetupUI.framework/CommunicationsSetupUI", RTLD_LAZY);
 
-        Class transcript = objc_getClass("CKTranscriptController");
-        InstallHookIfPresent(transcript, NSSelectorFromString(@"setConversation:"), (IMP)SetConversation, (IMP *)&origSetConversation);
-        InstallHookIfPresent(transcript, @selector(viewDidDisappear:), (IMP)TranscriptGone, (IMP *)&origTranscriptGone);
-        InstallHookIfPresent(imChatCls, NSSelectorFromString(@"_handleIncomingMessage:"), (IMP)Incoming, (IMP *)&origIncoming);
+        InstallTypingHooks();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            InstallTypingHooks();
+        });
 
         Class madridSvcCls = objc_getClass("CKMadridService");
         if (madridSvcCls) {

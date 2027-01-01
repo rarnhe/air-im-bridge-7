@@ -113,7 +113,27 @@ static void test_reachability_and_outgoing_account_policy(void) {
     assert((f & IMB_FZ_FLAG_FROM_ME) != 0);
 }
 
+#include "typing_core.h"
+
+static void test_typing(void) {
+    TypingState s = {0};
+    unsigned first = typing_begin(&s);
+    assert(first == typing_begin(&s)); // nested IMChat and ChatKit hooks coalesce
+    assert(typing_move(&s, first, TypingWaiting, TypingChecking));
+    assert(!typing_move(&s, first, TypingWaiting, TypingChecking));
+    assert(typing_move(&s, first, TypingChecking, TypingIdle));
+    unsigned second = typing_begin(&s);
+    assert(!typing_move(&s, first, TypingWaiting, TypingChecking));
+    assert(typing_move(&s, second, TypingWaiting, TypingChecking));
+    assert(typing_move(&s, second, TypingChecking, TypingLayer));
+    assert(typing_move(&s, second, TypingLayer, TypingShrinking));
+    assert(typing_move(&s, second, TypingShrinking, TypingIdle));
+    for (unsigned i = 0; i < 1500; ++i)
+        assert(typing_duration_ns(i) == 3000000000LL + 1000000LL * i);
+}
+
 int main(void) {
+    test_typing();
     test_account_activation_state_machine();
     assert(!strcmp(imb_config_account("iMessage;-;mailto:Config@AirVoice7", 45), "config@airvoice7"));
     assert(!strcmp(imb_config_account("config@airbanner7", 45), "config@airbanner7"));

@@ -9,7 +9,7 @@ include $(THEOS)/makefiles/common.mk
 
 APPLICATION_NAME = $(APP_NAME)
 $(APP_NAME)_FILES = main.m
-$(APP_NAME)_FRAMEWORKS = UIKit Foundation AudioToolbox
+$(APP_NAME)_FRAMEWORKS = Foundation
 $(APP_NAME)_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
 
 SUBPROJECTS += daemon imessage

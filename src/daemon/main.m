@@ -45,18 +45,24 @@ int main(void) {
         };
         [js evaluateScript:[NSString stringWithUTF8String:(const char *)source]];
         if (js.exception) return 1;
-        int token, start, stop;
-        notify_register_check(APP_NOTIFY_PREFIX ".toggle", &token);
-        BOOL active = [[NSString stringWithContentsOfFile:STATE encoding:NSUTF8StringEncoding error:nil] boolValue];
+        int token, request;
+        if (notify_register_check(APP_NOTIFY_PREFIX ".state", &token) != NOTIFY_STATUS_OK) return 1;
+        __block BOOL active = [[NSString stringWithContentsOfFile:STATE encoding:NSUTF8StringEncoding error:nil] boolValue];
         notify_set_state(token, active);
-        void (^setActive)(BOOL) = ^(BOOL on) {
-            [(on ? @"1" : @"0") writeToFile:STATE atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            notify_set_state(token, on);
-            notify_post(APP_NOTIFY_PREFIX ".toggle");
-        };
-        dispatch_queue_t queue = dispatch_queue_create("airimessage7.state", DISPATCH_QUEUE_SERIAL);
-        notify_register_dispatch(APP_NOTIFY_PREFIX ".start", &start, queue, ^(int t){ setActive(YES); });
-        notify_register_dispatch(APP_NOTIFY_PREFIX ".stop", &stop, queue, ^(int t){ setActive(NO); });
+        notify_post(APP_NOTIFY_PREFIX ".state");
+        dispatch_queue_t queue = dispatch_queue_create(APP_NOTIFY_PREFIX ".state", DISPATCH_QUEUE_SERIAL);
+        if (notify_register_dispatch(APP_NOTIFY_PREFIX ".toggle", &request, queue, ^(int t) {
+            @autoreleasepool {
+                BOOL next = !active;
+                if (![(next ? @"1" : @"0") writeToFile:STATE atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
+                    NSLog(@"AirImessage7 state write failed");
+                    return;
+                }
+                active = next;
+                notify_set_state(token, active);
+                notify_post(APP_NOTIFY_PREFIX ".state");
+            }
+        }) != NOTIFY_STATUS_OK) return 1;
 
         umask(0077);
         int server = socket(AF_UNIX, SOCK_STREAM, 0);

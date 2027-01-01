@@ -263,6 +263,8 @@ function assertPlistsValid(): void {
   syncManifest(true);
   const msgPlist = readPlist('src/imessage/' + manifest.tweakName + '.plist');
   const flt = asDict(msgPlist.Filter, 'Tweak plist Filter');
+  assert.deepEqual(flt.Executables, ['MobileSMS','SpringBoard','imagent']);
+  assert.deepEqual(flt.Bundles, ['com.apple.MobileSMS','com.apple.springboard']);
   assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'Tweak plist must filter MobileSMS');
   assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'Tweak plist must filter imagent');
   assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'Tweak plist must filter com.apple.MobileSMS');
@@ -310,14 +312,21 @@ function assertProtocolAlignment(): void {
   const msgH = readText('src/imessage/message_core.h');
   for (const removed of ["bulletin","springboard"]) assert.ok(!fs.existsSync(path.join(SRC_DIR, removed)));
   const msgM = readText('src/imessage/MessageHook.m');
-  assert.ok(msgM.includes("_newInitialTypingIndicatorChatItem") && msgM.includes("_removeChatItem:"));
-  assert.ok(!msgM.includes("SendUplinkAsync") && !msgM.includes("setLocalUserIsTyping"));
-
+  const app = readText('src/main.m');
+  const icon = readText('src/imessage/IconHook.m');
+  const typing = readText('src/imessage/TypingIndicator.m');
+  const daemon = readText('src/daemon/main.m');
+  assert.doesNotMatch(app + icon, /UIApplicationMain|AudioServicesPlaySystemSound|UIWindow|SBBanner/);
+  assert.match(app, /notify_post\(APP_NOTIFY_PREFIX "\.toggle"/);
+  assert.ok(icon.includes('APP_BUNDLE_ID') && icon.includes('reloadIconImagePurgingImageCache:'));
+  assert.ok(icon.includes('Icon-On-76@2x.png') && icon.includes('iconTapped:'));
+  for (const source of [icon,daemon,msgM]) assert.ok(source.includes('APP_NOTIFY_PREFIX ".state"'));
+  assert.ok(daemon.includes('APP_NOTIFY_PREFIX ".toggle"'));
   assert.ok(msgH.includes('APP_BUNDLE_ID'));
-  for (const suffix of ['toggle','start','stop']) {
-    assert.ok(msgM.includes('APP_NOTIFY_PREFIX ".' + suffix + '"'));
-  }
-  assert.equal(manifest.version, readPlist('Resources/Info.plist').CFBundleVersion);
+  assert.doesNotMatch(typing + msgM, /SendUplinkAsync|setLocalUserIsTyping|_appendChatItem:/);
+  for (const api of ['CKTypingIndicatorLayer','CKTranscriptTypingIndicatorCell','startPulseAnimation',
+    '_handleTypingIndicationMessage:', 'setIncomingTypingMessage:', 'sendMessage:onService:newComposition:'])
+    assert.ok(typing.includes(api), api);
 
   assert.ok(msgM.includes('FZMessage'));
   assert.ok(msgM.includes('didSendMessage:forChat:style:'));
