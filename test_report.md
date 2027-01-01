@@ -1,15 +1,25 @@
-# AirImessage7 测试报告
+# AirImessage7 配置会话验证
 
-2027-01-01，Linux，Node.js 24.24.0。基线为 main 的 4de756c。
+[PR #2 的最新双轨结果](https://github.com/rarnhe/air-imessage-7/pull/2/checks)按提交记录。以下区分本地执行结果、CI 检查范围和真机验证。
 
-| 项目 | 结果 | 验证内容 |
-| --- | --- | --- |
-| node tests/run-tests.ts | 通过 | 消息、富文本、横幅、守护进程四组 C 测试及仓库规范 |
-| 资源与清单 | 通过 | 根目录 10 张 PNG、Info.plist、应用与 launchd 标识一致，src 下无 Resources |
-| bash -n scripts/build.sh | 通过 | 构建脚本语法 |
-| 模拟 USB 安装与卸载 | 通过 | 使用 PATH 下的替身工具和临时目录，检查安装命令、卸载 both / ipa / deb、无安装包卸载、SSH 远端命令语法与目标包名 |
-| 模拟失败 | 通过 | 非法参数、SSH 非零退出、ideviceinstaller 非零退出均返回失败，SSH 失败后不继续删除 IPA |
+## 本地通过
 
-首轮 [Theos 打包与产物校验](https://github.com/rarnhe/air-imessage-7/actions/runs/53099414883/job/164428778368) 通过。首轮类型检查发现安装日志访问了作用域外的 sshBin，已修复并重新模拟安装与卸载。最终 Ubuntu、Windows 和 Theos 结果见 [PR 检查](https://github.com/rarnhe/air-imessage-7/pull/2/checks)。
+- Node 24 与 GCC 运行 `make -C tests test CC=gcc`，覆盖登录状态、离线发送、真实账号普通发送、账号精确匹配、群聊隔离、旧账号拒绝和富文本。
+- `tests/test_config.mjs` 直接执行守护进程使用的 ES5 规则，验证文字及 apps 查询、两种完整配置回传、合并、密钥保留、错误字段、类型、非法 JSON 与跨账号拒绝。
+- 使用 AirBanner7 的 454a7a0 与 AirVoice7 的 bd88bad 安装脚本中默认 JSON，验证读取及写入内容往返。
+- 仓库结构、图标、plist 和原生输入接口引用检查通过。
 
-未连接 iOS 7 真机。模拟工具未执行设备端 dpkg，也未验证桌面图标刷新或重启后的插件状态。
+## GitHub Actions
+
+| 轨道 | 验收项目 |
+| --- | --- |
+| Ubuntu 和 Windows | GCC、Clang、ASan、UBSan、Node 配置测试、TypeScript 和宿主检查 |
+| iOS 7 arm64 | Theos 构建、Mach-O 和权限、IPA 及 DEB 结构、确认没有 SpringBoard 插件、BulletinBoard 包和旧 banner.json 初始化 |
+
+## 待 iOS 7 真机复核
+
+1. 未登录打开信息，连续向普通联系人发送三条文字，确认单个原生提示消失，两个配置会话均无回复。
+2. 发送后切换会话或收到真实消息，检查旧提示撤回且不影响新会话。
+3. 分别向两个配置账号发送文字，核对原文件内容（用测试密钥）。交错发送有效更新与查询，确认撤回之后才回复，文件权限及未修改字段保持可用。
+4. 发送另一账号的 JSON、错误类型与损坏的 JSON，核对两文件均未改变。检查文件缺失、拒绝写入时不回复成功。
+5. 检查设备上的 Unix 套接字权限、守护进程状态、原生输入显示和两应用重新加载。交叉编译不覆盖这些运行时行为。

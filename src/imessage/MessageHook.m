@@ -848,6 +848,8 @@ static NSString *ExtractMessageGuid(id message);
 - (void)_removeChatItem:(id)item;
 - (void)_endChatItemChanges;
 - (NSArray *)chatItems;
+- (id)conversation;
+- (id)chat;
 @end
 
 static NSString *TypingDone(NSString *guid) {
@@ -855,14 +857,58 @@ static NSString *TypingDone(NSString *guid) {
 }
 
 // MobileSMS only. Keep a separate identity per chat and remove only our own item.
-static char typingKey;
+static char typingKey, typingItemKey;
+static __weak id visibleTypingChat;
+
+static void EndTyping(id chat) {
+    if (!chat) return;
+    NSArray *pending = objc_getAssociatedObject(chat, &typingKey);
+    if (!pending) return;
+    id item = objc_getAssociatedObject(chat, &typingItemKey);
+    objc_setAssociatedObject(chat, &typingKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(chat, &typingItemKey, nil, OBJC_ASSOCIATION_ASSIGN);
+    if (visibleTypingChat == chat) visibleTypingChat = nil;
+    NSArray *items = item ? [chat chatItems] : nil;
+    if (items && [items indexOfObjectIdenticalTo:item] != NSNotFound) {
+        [chat _beginChatItemChanges];
+        [chat _removeChatItem:item];
+        [chat _endChatItemChanges];
+    }
+    for (NSString *key in pending) notify_post(TypingDone(key).UTF8String);
+}
+
+static void (*origSetConversation)(id, SEL, id);
+static void SetConversation(id controller, SEL cmd, id next) {
+    if (visibleTypingChat && [next respondsToSelector:@selector(chat)] && [next chat] != visibleTypingChat)
+        EndTyping(visibleTypingChat);
+    origSetConversation(controller, cmd, next);
+}
+
+static void (*origTranscriptGone)(id, SEL, BOOL);
+static void TranscriptGone(id controller, SEL cmd, BOOL animated) {
+    id current = [controller respondsToSelector:@selector(conversation)] ? [controller conversation] : nil;
+    if (visibleTypingChat && [current respondsToSelector:@selector(chat)] && [current chat] == visibleTypingChat)
+        EndTyping(visibleTypingChat);
+    origTranscriptGone(controller, cmd, animated);
+}
+
+static BOOL (*origIncoming)(id, SEL, id);
+static BOOL Incoming(id chat, SEL cmd, id message) {
+    if ([NSThread isMainThread]) EndTyping(chat);
+    else dispatch_async(dispatch_get_main_queue(), ^{ EndTyping(chat); });
+    return origIncoming(chat, cmd, message);
+}
+
 static void AnimateTyping(id chat, NSString *guid) {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSMutableArray *pending = objc_getAssociatedObject(chat, &typingKey);
         if (pending) { [pending addObject:guid]; return; }
+        EndTyping(visibleTypingChat);
+        visibleTypingChat = chat;
         pending = [NSMutableArray arrayWithObject:guid];
         objc_setAssociatedObject(chat, &typingKey, pending, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (objc_getAssociatedObject(chat, &typingKey) != pending) return;
             id item = nil;
             if (IsBridgeEnabledNow() && [chat respondsToSelector:@selector(_newInitialTypingIndicatorChatItem)] &&
                 [chat respondsToSelector:@selector(_beginChatItemChanges)] &&
@@ -873,6 +919,7 @@ static void AnimateTyping(id chat, NSString *guid) {
                 item = [chat _newInitialTypingIndicatorChatItem];
                 if (item) {
                     [chat _beginChatItemChanges];
+                    objc_setAssociatedObject(chat, &typingItemKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [chat _appendChatItem:item];
                     [chat _endChatItemChanges];
                 }
@@ -880,14 +927,7 @@ static void AnimateTyping(id chat, NSString *guid) {
             if (!item) MsgHookLog(@"Native typing item unavailable");
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (3000 + arc4random_uniform(1500)) * NSEC_PER_MSEC),
                            dispatch_get_main_queue(), ^{
-                NSArray *items = item ? [chat chatItems] : nil;
-                if (items && [items indexOfObjectIdenticalTo:item] != NSNotFound) {
-                    [chat _beginChatItemChanges];
-                    [chat _removeChatItem:item];
-                    [chat _endChatItemChanges];
-                }
-                objc_setAssociatedObject(chat, &typingKey, nil, OBJC_ASSOCIATION_ASSIGN);
-                for (NSString *key in pending) notify_post(TypingDone(key).UTF8String);
+                if (objc_getAssociatedObject(chat, &typingKey) == pending) EndTyping(chat);
             });
         });
     });
@@ -2332,6 +2372,7 @@ static void AirImessage7IMInit(void) {
     notify_register_dispatch(kNotifyStop, &gStopWatchToken, dispatch_get_main_queue(), ^(int token) {
         (void)token;
         gBridgeEnabled = NO;
+        if (gIsMobileSMS) EndTyping(visibleTypingChat);
     });
 
     dlopen("/System/Library/PrivateFrameworks/IMFoundation.framework/IMFoundation", RTLD_LAZY);
@@ -2436,6 +2477,11 @@ static void AirImessage7IMInit(void) {
     if (isMobileSMS) {
         dlopen("/System/Library/PrivateFrameworks/ChatKit.framework/ChatKit", RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/CommunicationsSetupUI.framework/CommunicationsSetupUI", RTLD_LAZY);
+
+        Class transcript = objc_getClass("CKTranscriptController");
+        InstallHookIfPresent(transcript, NSSelectorFromString(@"setConversation:"), (IMP)SetConversation, (IMP *)&origSetConversation);
+        InstallHookIfPresent(transcript, @selector(viewDidDisappear:), (IMP)TranscriptGone, (IMP *)&origTranscriptGone);
+        InstallHookIfPresent(imChatCls, NSSelectorFromString(@"_handleIncomingMessage:"), (IMP)Incoming, (IMP *)&origIncoming);
 
         Class madridSvcCls = objc_getClass("CKMadridService");
         if (madridSvcCls) {

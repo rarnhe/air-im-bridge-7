@@ -490,7 +490,7 @@ function verifyDeb(): void {
     assert.ok(postinstText.includes('ImagentMessage.dylib'), 'DEBIAN/postinst missing legacy ImagentMessage cleanup');
     assert.ok(postinstText.includes('MessageBulletin.bundle'), 'DEBIAN/postinst missing legacy MessageBulletin.bundle cleanup');
     assert.ok(postinstText.includes('/var/mobile/MessageBridge/.state'), 'DEBIAN/postinst missing legacy .state migration');
-    assert.ok(postinstText.includes('rm -rf /var/mobile/MessageBridge'), 'DEBIAN/postinst missing legacy MessageBridge dir cleanup');
+    assert.ok(!postinstText.includes('rm -rf /var/mobile/MessageBridge'), 'Keep legacy user data');
     assert.ok(postinstText.includes('/var/mobile/Library/AirImessage7/state'), 'DEBIAN/postinst missing /var/mobile/Library/AirImessage7/state initialization');
     assert.ok(!postinstText.includes("banner.json"));
     assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
