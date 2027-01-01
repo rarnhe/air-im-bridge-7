@@ -18,6 +18,12 @@
 - MobileSMS 使用 IMChat 的原生输入项。连续发送共用一次提示，切换会话或收到消息时撤回。仅移除自己创建的项。配置请求通过消息 GUID 等待撤回通知，若接口缺失或进程退出，最长等待 6 秒后继续处理。
 - 配置守护进程以 mobile 运行，使用本地 Unix 套接字，按请求顺序读写。AirImessage7 不再安装 SpringBoard 或 BulletinBoard 插件，不负责横幅样式、桌面图标切换和系统弹窗处理。
 
+## 构建配置
+
+`app.manifest.json` 管理应用、插件和守护进程标识。修改后运行 `npm run sync:manifest` 可同步清单，`npm run build:ios7` 也会在宿主机自动同步。请将同步生成的文件与清单一起提交。修改插件名称时同步重命名过滤 plist。
+
+Windows 下在 PowerShell 中运行 `npm run build:ios7`。Node.js 只需装在 Windows 端，WSL 使用 `od` 和 `awk` 嵌入配置脚本，无需另装 Node.js。
+
 ## 环境准备
 
 ### 1. Windows 11 开发主机（推荐）
@@ -89,12 +95,12 @@
 执行 `npm run build:ios7` 或 `npm run verify` 后，在 `dist/` 目录下扁平生成 4 个文件：
 
 1. `dist/AirImessage7.ipa`
-   - Bundle ID：`com.local.airimessage7`（可执行名 `AirImessage7`，桌面显示名：`AirImessage7`，`MinimumOSVersion=7.0`，`UIApplicationExitsOnSuspend=true`）
+   - Bundle ID：`com.local.airimessage7`（可执行名 `AirImessage7`，桌面显示名 `Air iMessage`，`MinimumOSVersion=7.0`，`UIApplicationExitsOnSuspend=true`）
    - 内含 `Payload/AirImessage7.app/AirImessage7`（`arm64` 可执行文件）、`Info.plist` 及 10 张双态图标 PNG。
 2. `dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb`
    - 包名：`com.local.airimessage7`（版本 `1.0.0`，架构 `iphoneos-arm`，依赖 `mobilesubstrate`，含 `Conflicts: com.local.imagentbridge` / `Replaces: com.local.imagentbridge` 实现旧版平滑替换）
    - 安装内容：
-     - `/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.{dylib,plist}`
+     - `/Library/MobileSubstrate/DynamicLibraries/AirImessage7.{dylib,plist}`
      - `/usr/local/bin/airimessage7d`（内嵌 Bundle ID：`com.airimessage7.daemon`）
      - `/Library/LaunchDaemons/com.airimessage7.daemon.plist`（Label：`com.airimessage7.daemon`）
 3. `dist/install-ipa-deb.ts`

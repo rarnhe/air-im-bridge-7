@@ -1,3 +1,4 @@
+import { manifest as m, ipa, deb, syncManifest } from './manifest.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -8,8 +9,8 @@ import zlib from 'node:zlib';
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DIST_DIR = path.join(REPO_ROOT, 'dist');
-const IPA_PATH = path.join(DIST_DIR, 'AirImessage7.ipa');
-const DEB_PATH = path.join(DIST_DIR, 'com.local.airimessage7_1.0.0_iphoneos-arm.deb');
+const IPA_PATH = path.join(DIST_DIR, ipa);
+const DEB_PATH = path.join(DIST_DIR, deb);
 const INSTALL_SCRIPT_PATH = path.join(DIST_DIR, 'install-ipa-deb.ts');
 
 const MH_MAGIC_64 = 0xfeedfacf;
@@ -319,7 +320,7 @@ function verifyArm64MachoBuffer(data: Buffer, expectedFiletypes: number[], label
   assert.ok(minIosVersion !== null, `${label}: missing iOS min version load command`);
   const major = (minIosVersion >>> 16) & 0xffff;
   const minor = (minIosVersion >>> 8) & 0xff;
-  assert.ok(major === 7 && minor === 0, `${label}: expected deployment target iOS 7.0, got ${major}.${minor}`);
+  assert.ok(major + "." + minor === m.minIosVersion, `${label}: expected deployment target iOS ${m.minIosVersion}, got ${major}.${minor}`);
   console.log(`  [OK] ${label}: 64-bit Mach-O arm64 (filetype=0x${filetype.toString(16).toUpperCase()}, minOS=${major}.${minor})`);
 }
 
@@ -330,23 +331,25 @@ function verifyIpa(): void {
   const zipBuf = fs.readFileSync(IPA_PATH);
   const entries = parseZipCentralDirectory(zipBuf);
 
-  const hasAppPrefix = Array.from(entries.keys()).some((name) => name.startsWith('Payload/AirImessage7.app/'));
-  assert.ok(hasAppPrefix, 'Payload/AirImessage7.app directory missing inside IPA');
+  const hasAppPrefix = Array.from(entries.keys()).some((name) => name.startsWith(`Payload/${m.name}.app/`));
+  assert.ok(hasAppPrefix, `Payload/${m.name}.app directory missing inside IPA`);
 
-  const exeBuf = readZipEntryBuffer(zipBuf, entries, 'Payload/AirImessage7.app/AirImessage7');
-  verifyArm64MachoBuffer(exeBuf, [MH_EXECUTE], 'AirImessage7.app/AirImessage7');
+  const exeBuf = readZipEntryBuffer(zipBuf, entries, `Payload/${m.name}.app/${m.name}`);
+  verifyArm64MachoBuffer(exeBuf, [MH_EXECUTE], `${m.name}.app/${m.name}`);
 
-  const infoBuf = readZipEntryBuffer(zipBuf, entries, 'Payload/AirImessage7.app/Info.plist');
-  const info = asDict(parsePlistXml(infoBuf.toString('utf8')), 'Payload/AirImessage7.app/Info.plist');
-  assert.equal(info.CFBundleIdentifier, 'com.local.airimessage7');
-  assert.equal(info.CFBundleExecutable, 'AirImessage7');
-  assert.equal(info.CFBundleName, 'AirImessage7');
-  assert.equal(info.CFBundleDisplayName, 'AirImessage7');
-  assert.equal(info.MinimumOSVersion, '7.0');
+  const infoBuf = readZipEntryBuffer(zipBuf, entries, `Payload/${m.name}.app/Info.plist`);
+  const info = asDict(parsePlistXml(infoBuf.toString('utf8')), `Payload/${m.name}.app/Info.plist`);
+  assert.equal(info.CFBundleIdentifier, m.bundleId);
+  assert.equal(info.CFBundleExecutable, m.name);
+  assert.equal(info.CFBundleName, m.name);
+  assert.equal(info.CFBundleDisplayName, m.displayName);
+  assert.equal(info.CFBundleShortVersionString, m.version);
+  assert.equal(info.CFBundleVersion, m.version);
+  assert.equal(info.MinimumOSVersion, m.minIosVersion);
   assert.equal(info.UIApplicationExitsOnSuspend, true);
 
   for (const [iconName, expectedDim] of Object.entries(EXPECTED_ICONS)) {
-    const iconBuf = readZipEntryBuffer(zipBuf, entries, `Payload/AirImessage7.app/${iconName}`);
+    const iconBuf = readZipEntryBuffer(zipBuf, entries, `Payload/${m.name}.app/${iconName}`);
     const dims = parsePngDimensions(iconBuf);
     assert.deepEqual(dims, expectedDim, `${iconName}: expected ${expectedDim.join('x')}, got ${dims.join('x')}`);
   }
@@ -474,7 +477,9 @@ function verifyDeb(): void {
     assert.ok(fs.existsSync(prermFile), 'DEBIAN/prerm missing in DEB');
 
     const ctrlText = fs.readFileSync(controlFile, 'utf8');
-    assert.ok(ctrlText.includes('Package: com.local.airimessage7'), 'DEBIAN/control missing Package: com.local.airimessage7');
+    for (const line of ['Name: ' + m.displayName, 'Version: ' + m.version, 'Description: ' + m.description])
+      assert.ok(ctrlText.split(/\r?\n/).includes(line), 'Missing control field ' + line);
+    assert.ok(ctrlText.includes(`Package: ${m.bundleId}`), `DEBIAN/control missing Package: ${m.bundleId}`);
     assert.ok(ctrlText.includes('Architecture: iphoneos-arm'), 'DEBIAN/control missing Architecture');
     assert.ok(ctrlText.includes('Depends: mobilesubstrate'), 'DEBIAN/control missing Depends');
     assert.ok(ctrlText.includes('Conflicts: com.local.imagentbridge'), 'DEBIAN/control missing Conflicts: com.local.imagentbridge');
@@ -491,10 +496,10 @@ function verifyDeb(): void {
     assert.ok(postinstText.includes('MessageBulletin.bundle'), 'DEBIAN/postinst missing legacy MessageBulletin.bundle cleanup');
     assert.ok(postinstText.includes('/var/mobile/MessageBridge/.state'), 'DEBIAN/postinst missing legacy .state migration');
     assert.ok(!postinstText.includes('rm -rf /var/mobile/MessageBridge'), 'Keep legacy user data');
-    assert.ok(postinstText.includes('/var/mobile/Library/AirImessage7/state'), 'DEBIAN/postinst missing /var/mobile/Library/AirImessage7/state initialization');
+    assert.ok(postinstText.includes(`${m.runtimeDir}/state`), `DEBIAN/postinst missing ${m.runtimeDir}/state initialization`);
     assert.ok(!postinstText.includes("banner.json"));
     assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
-    assert.ok(postinstText.includes('launchctl load -w /Library/LaunchDaemons/com.airimessage7.daemon.plist'), 'DEBIAN/postinst missing LaunchDaemon load');
+    assert.ok(postinstText.includes(`launchctl load -w /Library/LaunchDaemons/${m.daemonLabel}.plist`), 'DEBIAN/postinst missing LaunchDaemon load');
     assert.ok(postinstText.includes('killall -9 imagent'), 'DEBIAN/postinst missing imagent restart');
     assert.ok(postinstText.includes('killall -9 MobileSMS'), 'DEBIAN/postinst missing MobileSMS restart');
     assert.ok(postinstText.includes('killall -9 SpringBoard'), 'DEBIAN/postinst missing SpringBoard restart');
@@ -503,31 +508,31 @@ function verifyDeb(): void {
     assert.ok(prermText.startsWith('#!/bin/sh'), 'DEBIAN/prerm must start with #!/bin/sh');
     assert.ok(prermText.includes('export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"'), 'DEBIAN/prerm missing explicit PATH');
     assert.ok(!prermText.includes('/bin/launchctl'), 'DEBIAN/prerm must not hardcode /bin/launchctl');
-    assert.ok(prermText.includes('launchctl unload /Library/LaunchDaemons/com.airimessage7.daemon.plist'), 'DEBIAN/prerm missing LaunchDaemon unload');
+    assert.ok(prermText.includes(`launchctl unload /Library/LaunchDaemons/${m.daemonLabel}.plist`), 'DEBIAN/prerm missing LaunchDaemon unload');
 
     const dataModes = parseTarListingModes(dataListing);
-    assertArchiveMode(dataModes, './Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib', '-rwxr-xr-x');
-    assertArchiveMode(dataModes, './Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist', '-rw-r--r--');
-    assert.doesNotMatch(dataListing, /AirImessage7SpringBoard|BulletinBoardPlugins|banner\.json/);
-    assertArchiveMode(dataModes, './usr/local/bin/airimessage7d', '-rwxr-xr-x');
-    assertArchiveMode(dataModes, './Library/LaunchDaemons/com.airimessage7.daemon.plist', '-rw-r--r--');
+    assertArchiveMode(dataModes, `./Library/MobileSubstrate/DynamicLibraries/${m.tweakName}.dylib`, '-rwxr-xr-x');
+    assertArchiveMode(dataModes, `./Library/MobileSubstrate/DynamicLibraries/${m.tweakName}.plist`, '-rw-r--r--');
+    assert.doesNotMatch(dataListing, /AirImessage7IM\.|AirImessage7SpringBoard|BulletinBoardPlugins|banner\.json/);
+    assertArchiveMode(dataModes, `./usr/local/bin/${m.daemonName}`, '-rwxr-xr-x');
+    assertArchiveMode(dataModes, `./Library/LaunchDaemons/${m.daemonLabel}.plist`, '-rw-r--r--');
 
-    const msgDylib = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', 'AirImessage7IM.dylib');
-    const msgPlist = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', 'AirImessage7IM.plist');
-    const daemonBin = path.join(dataDir, 'usr', 'local', 'bin', 'airimessage7d');
-    const ldPlist = path.join(dataDir, 'Library', 'LaunchDaemons', 'com.airimessage7.daemon.plist');
+    const msgDylib = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', `${m.tweakName}.dylib`);
+    const msgPlist = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', `${m.tweakName}.plist`);
+    const daemonBin = path.join(dataDir, 'usr', 'local', 'bin', m.daemonName);
+    const ldPlist = path.join(dataDir, 'Library', 'LaunchDaemons', `${m.daemonLabel}.plist`);
 
-    verifyArm64MachoBuffer(fs.readFileSync(msgDylib), [MH_DYLIB], 'AirImessage7IM.dylib');
-    verifyArm64MachoBuffer(fs.readFileSync(daemonBin), [MH_EXECUTE], 'usr/local/bin/airimessage7d');
+    verifyArm64MachoBuffer(fs.readFileSync(msgDylib), [MH_DYLIB], `${m.tweakName}.dylib`);
+    verifyArm64MachoBuffer(fs.readFileSync(daemonBin), [MH_EXECUTE], `usr/local/bin/${m.daemonName}`);
 
-    const mp = asDict(parsePlistXml(fs.readFileSync(msgPlist, 'utf8')), 'AirImessage7IM.plist');
-    const mpFilter = asDict(mp.Filter, 'AirImessage7IM.plist Filter');
+    const mp = asDict(parsePlistXml(fs.readFileSync(msgPlist, 'utf8')), `${m.tweakName}.plist`);
+    const mpFilter = asDict(mp.Filter, `${m.tweakName}.plist Filter`);
     assert.ok(Array.isArray(mpFilter.Executables) && mpFilter.Executables.includes('MobileSMS'));
     assert.ok(Array.isArray(mpFilter.Executables) && mpFilter.Executables.includes('imagent'));
 
-    const lp = asDict(parsePlistXml(fs.readFileSync(ldPlist, 'utf8')), 'com.airimessage7.daemon.plist');
-    assert.equal(lp.Label, 'com.airimessage7.daemon');
-    assert.deepEqual(lp.ProgramArguments, ['/usr/local/bin/airimessage7d']);
+    const lp = asDict(parsePlistXml(fs.readFileSync(ldPlist, 'utf8')), `${m.daemonLabel}.plist`);
+    assert.equal(lp.Label, m.daemonLabel);
+    assert.deepEqual(lp.ProgramArguments, [`/usr/local/bin/${m.daemonName}`]);
     assert.equal(lp.RunAtLoad, true);
     assert.equal(lp.KeepAlive, true);
 
@@ -577,12 +582,12 @@ function verifyDistInstaller(): void {
 
   assert.ok(fs.existsSync(INSTALL_SCRIPT_PATH) && fs.statSync(INSTALL_SCRIPT_PATH).isFile(), `Missing USB installer at ${INSTALL_SCRIPT_PATH}`);
   const installerText = fs.readFileSync(INSTALL_SCRIPT_PATH, 'utf8');
-  assert.ok(installerText.includes('AirImessage7.ipa'), 'install-ipa-deb.ts must reference AirImessage7.ipa');
-  assert.ok(installerText.includes('com.local.airimessage7_1.0.0_iphoneos-arm.deb'), 'install-ipa-deb.ts must reference com.local.airimessage7_1.0.0_iphoneos-arm.deb');
-  assert.ok(installerText.includes("const DEB_PACKAGE_ID = 'com.local.airimessage7'"), 'install-ipa-deb.ts must verify com.local.airimessage7');
-  assert.ok(installerText.includes("const DAEMON_LABEL = 'com.airimessage7.daemon'"), 'install-ipa-deb.ts must check com.airimessage7.daemon');
+  assert.ok(installerText.includes(ipa), `install-ipa-deb.ts must reference ${m.name}.ipa`);
+  assert.ok(installerText.includes(deb), `install-ipa-deb.ts must reference ${deb}`);
+  assert.ok(installerText.includes(`const DEB_PACKAGE_ID = '${m.bundleId}'`), `install-ipa-deb.ts must verify ${m.bundleId}`);
+  assert.ok(installerText.includes(`const DAEMON_LABEL = '${m.daemonLabel}'`), `install-ipa-deb.ts must check ${m.daemonLabel}`);
   assert.ok(installerText.includes("const LEGACY_IPA_BUNDLE_ID = 'com.local.imagentbridge'"), 'install-ipa-deb.ts must define LEGACY_IPA_BUNDLE_ID');
-  assert.ok(installerText.includes("'-U', LEGACY_IPA_BUNDLE_ID"), 'install-ipa-deb.ts must uninstall legacy IPA before installing AirImessage7.ipa');
+  assert.ok(installerText.includes("'-U', LEGACY_IPA_BUNDLE_ID"), `install-ipa-deb.ts must uninstall legacy IPA before installing ${m.name}.ipa`);
   const legacyAppMatches = installerText.match(/com\.local\.imagentbridge(?!daemon)/g) ?? [];
   assert.equal(legacyAppMatches.length, 1, 'install-ipa-deb.ts may only reference com.local.imagentbridge once for legacy IPA uninstall');
   assert.ok(!installerText.includes('com.local.messagebulletindaemon'), 'install-ipa-deb.ts must not reference legacy com.local.messagebulletindaemon');
@@ -599,6 +604,7 @@ function verifyDistInstaller(): void {
 }
 
 function main(): void {
+  syncManifest(true);
   verifyIpa();
   verifyDeb();
   verifyDistInstaller();

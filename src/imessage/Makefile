@@ -1,12 +1,13 @@
-TARGET := iphone:clang:11.4:7.0
-ARCHS := arm64
+include ../manifest.mk
+TARGET := iphone:clang:$(SDK_VERSION):$(MIN_IOS)
+ARCHS := $(APP_ARCHS)
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = AirImessage7IM
-AirImessage7IM_FILES = message_core.c richtext_core.c MessageHook.m
-AirImessage7IM_FRAMEWORKS = Foundation UIKit CoreGraphics
-AirImessage7IM_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
-AirImessage7IM_LDFLAGS = -Wl,-undefined,dynamic_lookup
+TWEAK_NAME = $(TWEAK_ID)
+$(TWEAK_ID)_FILES = message_core.c richtext_core.c MessageHook.m
+$(TWEAK_ID)_FRAMEWORKS = Foundation UIKit CoreGraphics
+$(TWEAK_ID)_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
+$(TWEAK_ID)_LDFLAGS = -Wl,-undefined,dynamic_lookup
 
 include $(THEOS_MAKE_PATH)/tweak.mk

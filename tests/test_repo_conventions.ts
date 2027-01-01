@@ -1,3 +1,4 @@
+import {manifest, syncManifest} from '../scripts/manifest.ts';
 import { createRequire } from "node:module";
 createRequire(import.meta.url)("./test_config.mjs");
 import assert from 'node:assert/strict';
@@ -259,32 +260,25 @@ function assertZeroPythonTooling(): void {
 }
 
 function assertPlistsValid(): void {
-  const msgPlist = readPlist('src/imessage/AirImessage7IM.plist');
-  const flt = asDict(msgPlist.Filter, 'AirImessage7IM.plist Filter');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'AirImessage7IM.plist must filter MobileSMS');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'AirImessage7IM.plist must filter imagent');
-  assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'AirImessage7IM.plist must filter com.apple.MobileSMS');
+  syncManifest(true);
+  const msgPlist = readPlist('src/imessage/' + manifest.tweakName + '.plist');
+  const flt = asDict(msgPlist.Filter, 'Tweak plist Filter');
+  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'Tweak plist must filter MobileSMS');
+  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'Tweak plist must filter imagent');
+  assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'Tweak plist must filter com.apple.MobileSMS');
 
 
   const appPlist = readPlist('Resources/Info.plist');
-  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "app.manifest.json"), "utf8"));
   assert.equal(manifest.name, appPlist.CFBundleExecutable);
   assert.equal(manifest.displayName, appPlist.CFBundleDisplayName);
   assert.equal(manifest.bundleId, appPlist.CFBundleIdentifier);
   assert.equal(manifest.minIosVersion, appPlist.MinimumOSVersion);
-  assert.equal(manifest.tweakName, "AirImessage7IM");
   assert.ok(!fs.existsSync(path.join(SRC_DIR, "Resources")));
-  assert.equal(appPlist.CFBundleIdentifier, 'com.local.airimessage7');
-  assert.equal(appPlist.CFBundleDisplayName, 'AirImessage7');
-  assert.equal(appPlist.CFBundleExecutable, 'AirImessage7');
-  assert.equal(appPlist.MinimumOSVersion, '7.0');
   assert.equal(appPlist.UIApplicationExitsOnSuspend, true);
 
-  const daemonPlist = readPlist('src/com.airimessage7.daemon.plist');
+  const daemonPlist = readPlist('src/' + manifest.daemonLabel + '.plist');
   assert.equal(manifest.daemonLabel, daemonPlist.Label);
   assert.deepEqual(daemonPlist.ProgramArguments, ["/usr/local/bin/" + manifest.daemonName]);
-  assert.equal(daemonPlist.Label, 'com.airimessage7.daemon');
-  assert.deepEqual(daemonPlist.ProgramArguments, ['/usr/local/bin/airimessage7d']);
   assert.equal(daemonPlist.RunAtLoad, true);
   assert.equal(daemonPlist.KeepAlive, true);
 }
@@ -319,15 +313,11 @@ function assertProtocolAlignment(): void {
   assert.ok(msgM.includes("_newInitialTypingIndicatorChatItem") && msgM.includes("_removeChatItem:"));
   assert.ok(!msgM.includes("SendUplinkAsync") && !msgM.includes("setLocalUserIsTyping"));
 
-  assert.ok(msgH.includes('com.local.airimessage7'));
-
-  for (const darwinName of [
-    'com.local.airimessage7.toggle',
-    'com.local.airimessage7.start',
-    'com.local.airimessage7.stop'
-  ]) {
-    assert.ok(msgM.includes(darwinName), `Missing ${darwinName} in MessageHook.m`);
+  assert.ok(msgH.includes('APP_BUNDLE_ID'));
+  for (const suffix of ['toggle','start','stop']) {
+    assert.ok(msgM.includes('APP_NOTIFY_PREFIX ".' + suffix + '"'));
   }
+  assert.equal(manifest.version, readPlist('Resources/Info.plist').CFBundleVersion);
 
   assert.ok(msgM.includes('FZMessage'));
   assert.ok(msgM.includes('didSendMessage:forChat:style:'));

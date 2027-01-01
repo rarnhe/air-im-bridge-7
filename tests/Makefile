@@ -7,6 +7,7 @@ OUT_DIR := /tmp/airimessage7_tests
 all: test
 
 test:
+	tr -d "\r" < test_embed.sh | CC="$(CC)" bash -s
 	mkdir -p $(OUT_DIR)
 	$(CC) $(CFLAGS) -I../src/imessage ../src/imessage/message_core.c test_message_core.c -o $(OUT_DIR)/test_message_core
 	$(CC) $(CFLAGS) -I../src/imessage ../src/imessage/richtext_core.c test_richtext_core.c -o $(OUT_DIR)/test_richtext_core

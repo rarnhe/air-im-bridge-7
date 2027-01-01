@@ -4,7 +4,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 
-#define STATE @"/var/mobile/Library/AirImessage7/state"
+#define STATE @APP_RUNTIME_DIR "/state"
 
 static NSString *HandleCommand(NSData *data, JSContext *js) {
     if (!data) return nil;
@@ -40,23 +40,23 @@ static NSString *HandleCommand(NSData *data, JSContext *js) {
 int main(void) {
     @autoreleasepool {
         JSContext *js = [JSContext new];
-        const char *source =
+        static const unsigned char source[] = {
 #include "config.inc"
-        ;
-        [js evaluateScript:[NSString stringWithUTF8String:source]];
+        };
+        [js evaluateScript:[NSString stringWithUTF8String:(const char *)source]];
         if (js.exception) return 1;
         int token, start, stop;
-        notify_register_check("com.local.airimessage7.toggle", &token);
+        notify_register_check(APP_NOTIFY_PREFIX ".toggle", &token);
         BOOL active = [[NSString stringWithContentsOfFile:STATE encoding:NSUTF8StringEncoding error:nil] boolValue];
         notify_set_state(token, active);
         void (^setActive)(BOOL) = ^(BOOL on) {
             [(on ? @"1" : @"0") writeToFile:STATE atomically:YES encoding:NSUTF8StringEncoding error:nil];
             notify_set_state(token, on);
-            notify_post("com.local.airimessage7.toggle");
+            notify_post(APP_NOTIFY_PREFIX ".toggle");
         };
         dispatch_queue_t queue = dispatch_queue_create("airimessage7.state", DISPATCH_QUEUE_SERIAL);
-        notify_register_dispatch("com.local.airimessage7.start", &start, queue, ^(int t){ setActive(YES); });
-        notify_register_dispatch("com.local.airimessage7.stop", &stop, queue, ^(int t){ setActive(NO); });
+        notify_register_dispatch(APP_NOTIFY_PREFIX ".start", &start, queue, ^(int t){ setActive(YES); });
+        notify_register_dispatch(APP_NOTIFY_PREFIX ".stop", &stop, queue, ^(int t){ setActive(NO); });
 
         umask(0077);
         int server = socket(AF_UNIX, SOCK_STREAM, 0);

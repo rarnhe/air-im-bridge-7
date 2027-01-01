@@ -1,13 +1,14 @@
+#include "Manifest.h"
 #import <UIKit/UIKit.h>
 #import <AudioToolbox/AudioToolbox.h>
 #include <notify.h>
 #include <stdlib.h>
 
-static NSString *const kDefaultBaseDirPath = @"/var/mobile/Library/AirImessage7";
+static NSString *const kDefaultBaseDirPath = @APP_RUNTIME_DIR;
 
-static const char *const kNotifyToggle = "com.local.airimessage7.toggle";
-static const char *const kNotifyStart  = "com.local.airimessage7.start";
-static const char *const kNotifyStop   = "com.local.airimessage7.stop";
+static const char *const kNotifyToggle = APP_NOTIFY_PREFIX ".toggle";
+static const char *const kNotifyStart  = APP_NOTIFY_PREFIX ".start";
+static const char *const kNotifyStop   = APP_NOTIFY_PREFIX ".stop";
 
 
 static NSString *BridgeBaseDir(void) {

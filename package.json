@@ -1,13 +1,14 @@
 {
   "name": "airimessage7",
   "version": "1.0.0",
-  "description": "Headless iOS 7 iPad Air iMessage activation bridge, local typing indicators and configuration conversations",
+  "description": "Headless iOS 7 iMessage integration, rich text rendering and local configuration conversations",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
+    "sync:manifest": "node --input-type=module -e \"import {syncManifest} from './scripts/manifest.ts'; syncManifest()\"",
     "test": "node tests/run-tests.ts",
     "test:conventions": "node tests/test_repo_conventions.ts",
     "build": "node scripts/build-ios7.ts",

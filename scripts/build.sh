@@ -8,6 +8,7 @@ else
     REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 fi
 
+source <(tr -d '\r' < "${REPO_ROOT}/src/manifest.mk")
 CACHE_DIR="${REPO_ROOT}/.theos-cache"
 
 if [[ -z "${THEOS:-}" ]]; then
@@ -103,14 +104,14 @@ if [[ ! -e "${THEOS}/vendor/lib/.git" ]]; then
     mkdir -p "${THEOS}/vendor/lib/.git"
 fi
 
-# 2. Auto-bootstrap iPhoneOS11.4.sdk
-if [[ ! -d "${THEOS}/sdks/iPhoneOS11.4.sdk/System/Library/Frameworks/Foundation.framework" ]]; then
-    if [[ -f "${CACHE_DIR}/iPhoneOS11.4.sdk.tar.xz" ]]; then
-        echo "[theos] Installing iPhoneOS11.4.sdk into ${THEOS}/sdks/..."
+# 2. Auto-bootstrap iPhoneOS${SDK_VERSION}.sdk
+if [[ ! -d "${THEOS}/sdks/iPhoneOS${SDK_VERSION}.sdk/System/Library/Frameworks/Foundation.framework" ]]; then
+    if [[ -f "${CACHE_DIR}/iPhoneOS${SDK_VERSION}.sdk.tar.xz" ]]; then
+        echo "[theos] Installing iPhoneOS${SDK_VERSION}.sdk into ${THEOS}/sdks/..."
         mkdir -p "${THEOS}/sdks"
-        tar -xJf "${CACHE_DIR}/iPhoneOS11.4.sdk.tar.xz" -C "${THEOS}/sdks"
+        tar -xJf "${CACHE_DIR}/iPhoneOS${SDK_VERSION}.sdk.tar.xz" -C "${THEOS}/sdks"
     else
-        echo "ERROR: iPhoneOS11.4.sdk missing under ${THEOS}/sdks. Run 'node scripts/build-ios7.ts' to bootstrap." >&2
+        echo "ERROR: iPhoneOS${SDK_VERSION}.sdk missing under ${THEOS}/sdks. Run 'node scripts/build-ios7.ts' to bootstrap." >&2
         exit 1
     fi
 fi
@@ -150,7 +151,7 @@ if ! command -v ldid >/dev/null 2>&1; then
     fi
 fi
 
-for req_cmd in make zip dpkg-deb; do
+for req_cmd in make zip dpkg-deb od awk; do
     if ! command -v "${req_cmd}" >/dev/null 2>&1; then
         echo "ERROR: Required build tool '${req_cmd}' not found. On Ubuntu/WSL2 run: sudo apt-get update && sudo apt-get install -y make zip unzip dpkg xz-utils" >&2
         exit 1
@@ -167,12 +168,13 @@ mkdir -p "${STAGE_SRC}" "${OUT_DIR}"
 # Copy src/ to out-of-tree build directory so workspace src/ never gets nested .theos/ or obj/ dirs
 cp -a "${REPO_ROOT}/src/." "${STAGE_SRC}/"
 cp -a "${REPO_ROOT}/Resources" "${STAGE_SRC}/Resources"
-node -e 'const fs=require("fs"); process.stdout.write(JSON.stringify(fs.readFileSync(process.argv[1],"utf8"))) ' "${STAGE_SRC}/daemon/config.js" > "${STAGE_SRC}/daemon/config.inc"
+# Embed exact UTF-8 bytes without requiring Node inside WSL.
+bash -s -- "${STAGE_SRC}/daemon/config.js" < <(tr -d '\r' < "${REPO_ROOT}/scripts/embed-config.sh") > "${STAGE_SRC}/daemon/config.inc"
 
 # Strip any CRLF line endings from Windows checkouts inside the sandbox only
 find "${STAGE_SRC}" -type f \( -name "Makefile" -o -name "*.mk" -o -name "*.m" -o -name "*.h" -o -name "*.c" -o -name "*.plist" -o -name "control" -o -name "*.sh" \) -exec sed -i 's/\r$//' {} +
 
-echo "==> Building iOS 7.0 arm64 targets via Theos (THEOS=${THEOS})..."
+echo "==> Building iOS ${MIN_IOS} ${APP_ARCHS} targets via Theos (THEOS=${THEOS})..."
 make -C "${STAGE_SRC}" stage \
     AIRIMESSAGE7_IN_SANDBOX=1 \
     THEOS="${THEOS}" \
@@ -184,20 +186,20 @@ if [[ ! -d "${THEOS_STAGE}" ]]; then
     exit 1
 fi
 
-# 1. Package headless .ipa (Payload/AirImessage7.app/)
+# 1. Package headless .ipa (Payload/${APP_NAME}.app/)
 IPA_WORK="${BUILD_ROOT}/ipa_work"
 mkdir -p "${IPA_WORK}/Payload"
-if [[ ! -d "${THEOS_STAGE}/Applications/AirImessage7.app" ]]; then
-    echo "ERROR: AirImessage7.app missing from staging directory" >&2
+if [[ ! -d "${THEOS_STAGE}/Applications/${APP_NAME}.app" ]]; then
+    echo "ERROR: ${APP_NAME}.app missing from staging directory" >&2
     exit 1
 fi
 
-cp -a "${THEOS_STAGE}/Applications/AirImessage7.app" "${IPA_WORK}/Payload/AirImessage7.app"
+cp -a "${THEOS_STAGE}/Applications/${APP_NAME}.app" "${IPA_WORK}/Payload/${APP_NAME}.app"
 # Ensure all Resources (Info.plist, Icon-*.png, Icon-On-*.png) are present in the app bundle
-cp -a "${STAGE_SRC}/Resources/." "${IPA_WORK}/Payload/AirImessage7.app/"
-chmod 0755 "${IPA_WORK}/Payload/AirImessage7.app/AirImessage7"
+cp -a "${STAGE_SRC}/Resources/." "${IPA_WORK}/Payload/${APP_NAME}.app/"
+chmod 0755 "${IPA_WORK}/Payload/${APP_NAME}.app/${APP_NAME}"
 
-IPA_PATH="${OUT_DIR}/AirImessage7.ipa"
+IPA_PATH="${OUT_DIR}/${APP_NAME}.ipa"
 rm -f "${IPA_PATH}"
 (
     cd "${IPA_WORK}"
@@ -214,20 +216,20 @@ rm -rf "${DEB_WORK}/Applications"
 
 # Normalize permissions inside deb staging root
 find "${DEB_WORK}" -type d -exec chmod 0755 {} +
-chmod 0755 "${DEB_WORK}/usr/local/bin/airimessage7d"
-chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib"
-chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist"
-chmod 0644 "${DEB_WORK}/Library/LaunchDaemons/com.airimessage7.daemon.plist"
+chmod 0755 "${DEB_WORK}/usr/local/bin/${DAEMON_NAME}"
+chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.dylib"
+chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.plist"
+chmod 0644 "${DEB_WORK}/Library/LaunchDaemons/${DAEMON_LABEL}.plist"
 
 INSTALLED_SIZE="$(du --exclude=DEBIAN -ks "${DEB_WORK}" | cut -f1)"
 cp -f "${STAGE_SRC}/control" "${DEB_WORK}/DEBIAN/control"
 echo "Installed-Size: ${INSTALLED_SIZE}" >> "${DEB_WORK}/DEBIAN/control"
 chmod 0644 "${DEB_WORK}/DEBIAN/control"
 
-cat > "${DEB_WORK}/DEBIAN/postinst" <<'EOF'
+cat > "${DEB_WORK}/DEBIAN/postinst" <<EOF
 #!/bin/sh
 set -e
-export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:\$PATH"
 
 # Clean up legacy com.local.imagentbridge daemon, dylibs, and bundle before loading new components
 launchctl unload /Library/LaunchDaemons/com.local.messagebulletindaemon.plist 2>/dev/null || true
@@ -241,43 +243,43 @@ rm -f \
     /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist
 rm -rf /System/Library/BulletinBoardPlugins/MessageBulletin.bundle
 
-mkdir -p /var/mobile/Library/AirImessage7
-if [ ! -f /var/mobile/Library/AirImessage7/state ] && [ -f /var/mobile/MessageBridge/.state ]; then
-    cp -f /var/mobile/MessageBridge/.state /var/mobile/Library/AirImessage7/state 2>/dev/null || true
+mkdir -p ${RUNTIME_DIR}
+if [ ! -f ${RUNTIME_DIR}/state ] && [ -f /var/mobile/MessageBridge/.state ]; then
+    cp -f /var/mobile/MessageBridge/.state ${RUNTIME_DIR}/state 2>/dev/null || true
 fi
-if [ ! -f /var/mobile/Library/AirImessage7/state ]; then
-    printf "0" > /var/mobile/Library/AirImessage7/state
+if [ ! -f ${RUNTIME_DIR}/state ]; then
+    printf "0" > ${RUNTIME_DIR}/state
 fi
-chown -R mobile:mobile /var/mobile/Library/AirImessage7 2>/dev/null || true
-chmod 0755 /var/mobile/Library/AirImessage7 2>/dev/null || true
-chmod 0644 /var/mobile/Library/AirImessage7/state 2>/dev/null || true
+chown -R mobile:mobile ${RUNTIME_DIR} 2>/dev/null || true
+chmod 0755 ${RUNTIME_DIR} 2>/dev/null || true
+chmod 0644 ${RUNTIME_DIR}/state 2>/dev/null || true
 chown root:wheel \
-    /Library/LaunchDaemons/com.airimessage7.daemon.plist \
-    /usr/local/bin/airimessage7d \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist 2>/dev/null || true
+    /Library/LaunchDaemons/${DAEMON_LABEL}.plist \
+    /usr/local/bin/${DAEMON_NAME} \
+    /Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.plist 2>/dev/null || true
 chmod 0644 \
-    /Library/LaunchDaemons/com.airimessage7.daemon.plist \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist 2>/dev/null || true
+    /Library/LaunchDaemons/${DAEMON_LABEL}.plist \
+    /Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.plist 2>/dev/null || true
 chmod 0755 \
-    /usr/local/bin/airimessage7d \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib 2>/dev/null || true
-launchctl unload /Library/LaunchDaemons/com.airimessage7.daemon.plist 2>/dev/null || true
-launchctl load -w /Library/LaunchDaemons/com.airimessage7.daemon.plist 2>/dev/null || true
+    /usr/local/bin/${DAEMON_NAME} \
+    /Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.dylib 2>/dev/null || true
+launchctl unload /Library/LaunchDaemons/${DAEMON_LABEL}.plist 2>/dev/null || true
+launchctl load -w /Library/LaunchDaemons/${DAEMON_LABEL}.plist 2>/dev/null || true
 killall -9 imagent 2>/dev/null || true
 killall -9 MobileSMS 2>/dev/null || true
-if [ -z "${CYDIA:-}" ]; then
+if [ -z "\${CYDIA:-}" ]; then
     killall -9 SpringBoard 2>/dev/null || true
 fi
 exit 0
 EOF
 chmod 0755 "${DEB_WORK}/DEBIAN/postinst"
 
-cat > "${DEB_WORK}/DEBIAN/prerm" <<'EOF'
+cat > "${DEB_WORK}/DEBIAN/prerm" <<EOF
 #!/bin/sh
 set -e
-export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-launchctl unload /Library/LaunchDaemons/com.airimessage7.daemon.plist 2>/dev/null || true
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:\$PATH"
+launchctl unload /Library/LaunchDaemons/${DAEMON_LABEL}.plist 2>/dev/null || true
 exit 0
 EOF
 chmod 0755 "${DEB_WORK}/DEBIAN/prerm"

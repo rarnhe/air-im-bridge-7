@@ -1,3 +1,4 @@
+#include "Manifest.h"
 #include <sys/time.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -9,7 +10,7 @@
 #include <errno.h>
 #include <arpa/inet.h>
 
-#define CONFIG_SOCKET "/var/mobile/Library/AirImessage7/config.sock"
+#define CONFIG_SOCKET APP_RUNTIME_DIR "/config.sock"
 #define MAX_FRAME (256 * 1024)
 
 static inline void SetTimeouts(int fd) {

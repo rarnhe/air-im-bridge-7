@@ -134,29 +134,35 @@ jobs:
           rm -rf /tmp/theos-sdks
 
       - name: Cross-compile iOS 7.0 arm64 IPA & DEB packages
-        run: node scripts/build-ios7.ts
+        run: |
+          # Simulate a Windows Node host with no Node runtime available to build.sh.
+          host_node="$(command -v node)"
+          node() { echo "Unexpected Node invocation inside Bash" >&2; return 127; }
+          export -f node
+          "$host_node" scripts/build-ios7.ts
 
       - name: Verify arm64 Mach-O binaries, plists, icons & package contents
         run: |
           set -euo pipefail
+          source src/manifest.mk
           node scripts/verify-packages.ts
           echo "=== dist/ Contents ==="
           ls -lh dist/
           echo "=== IPA Contents ==="
-          unzip -l dist/AirImessage7.ipa
+          unzip -l dist/${APP_NAME}.ipa
           echo "=== DEB Metadata & Contents ==="
-          dpkg-deb -I dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb
-          dpkg-deb -c dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb
+          dpkg-deb -I dist/${BUNDLE_ID}_${APP_VERSION}_iphoneos-arm.deb
+          dpkg-deb -c dist/${BUNDLE_ID}_${APP_VERSION}_iphoneos-arm.deb
 
           INSP_DIR="$(mktemp -d /tmp/inspect-pkgs.XXXXXX)"
           trap 'rm -rf "${INSP_DIR}"' EXIT
-          unzip -q dist/AirImessage7.ipa -d "${INSP_DIR}/ipa"
-          dpkg-deb -x dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb "${INSP_DIR}/deb"
+          unzip -q dist/${APP_NAME}.ipa -d "${INSP_DIR}/ipa"
+          dpkg-deb -x dist/${BUNDLE_ID}_${APP_VERSION}_iphoneos-arm.deb "${INSP_DIR}/deb"
           OTOOL="${THEOS}/toolchain/linux/iphone/bin/otool"
           for bin in \
-            "${INSP_DIR}/ipa/Payload/AirImessage7.app/AirImessage7" \
-            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib" \
-            "${INSP_DIR}/deb/usr/local/bin/airimessage7d" ; do
+            "${INSP_DIR}/ipa/Payload/${APP_NAME}.app/${APP_NAME}" \
+            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.dylib" \
+            "${INSP_DIR}/deb/usr/local/bin/${DAEMON_NAME}" ; do
             echo "--- otool -hv ${bin##*/} ---"
             "${OTOOL}" -hv "${bin}"
           done
@@ -166,8 +172,8 @@ jobs:
         with:
           name: airimessage7-ios7-arm64-packages
           path: |
-            dist/AirImessage7.ipa
-            dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb
+            dist/*.ipa
+            dist/*.deb
             dist/install-ipa-deb.ts
             dist/uninstall-ipa-deb.ts
           if-no-files-found: error

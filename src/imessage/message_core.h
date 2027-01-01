@@ -1,3 +1,4 @@
+#include "../Manifest.h"
 #ifndef AIRIMESSAGE7_MESSAGE_CORE_H
 #define AIRIMESSAGE7_MESSAGE_CORE_H
 
@@ -9,8 +10,8 @@
 extern "C" {
 #endif
 
-#define IMB_APP_BUNDLE_ID "com.local.airimessage7"
-#define IMB_DEFAULT_BRIDGE_DIR "/var/mobile/Library/AirImessage7"
+#define IMB_APP_BUNDLE_ID APP_BUNDLE_ID
+#define IMB_DEFAULT_BRIDGE_DIR APP_RUNTIME_DIR
 
 #define IMB_REG_STATUS_REGISTERED 5
 #define IMB_LOGIN_STATUS_LOGGED_IN 4

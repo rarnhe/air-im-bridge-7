@@ -18,9 +18,9 @@
 #import "../ConfigChannel.h"
 #include "richtext_core.h"
 
-static const char *kNotifyToggle = "com.local.airimessage7.toggle";
-static const char *kNotifyStart  = "com.local.airimessage7.start";
-static const char *kNotifyStop   = "com.local.airimessage7.stop";
+static const char *kNotifyToggle = APP_NOTIFY_PREFIX ".toggle";
+static const char *kNotifyStart  = APP_NOTIFY_PREFIX ".start";
+static const char *kNotifyStop   = APP_NOTIFY_PREFIX ".stop";
 
 static BOOL gBridgeEnabled = NO;
 static int gToggleToken = NOTIFY_TOKEN_INVALID;
@@ -33,7 +33,7 @@ static __weak id gActiveSession = nil;
 static void MsgHookLog(NSString *msg) {
     if (!msg) return;
     const char *dir = imb_get_bridge_dir();
-    NSString *logPath = [NSString stringWithFormat:@"%s/airimessage7d.log", dir];
+    NSString *logPath = [NSString stringWithFormat:@"%s/" APP_DAEMON_NAME ".log", dir];
     FILE *fp = fopen([logPath UTF8String], "a");
     if (!fp) return;
     time_t now = time(NULL);
@@ -853,7 +853,7 @@ static NSString *ExtractMessageGuid(id message);
 @end
 
 static NSString *TypingDone(NSString *guid) {
-    return [@"com.local.airimessage7.done." stringByAppendingString:guid];
+    return [@APP_NOTIFY_PREFIX ".done." stringByAppendingString:guid];
 }
 
 // MobileSMS only. Keep a separate identity per chat and remove only our own item.
@@ -2342,7 +2342,7 @@ static void InstallClassHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *orig
 }
 
 __attribute__((constructor))
-static void AirImessage7IMInit(void) {
+static void AirImessage7Init(void) {
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     BOOL isMobileSMS = ([bundleId isEqualToString:@"com.apple.MobileSMS"] ||
