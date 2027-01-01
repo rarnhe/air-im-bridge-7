@@ -263,11 +263,9 @@ function assertPlistsValid(): void {
   syncManifest(true);
   const msgPlist = readPlist('src/imessage/' + manifest.tweakName + '.plist');
   const flt = asDict(msgPlist.Filter, 'Tweak plist Filter');
+  assert.equal(flt.Mode, 'Any');
   assert.deepEqual(flt.Executables, ['MobileSMS','SpringBoard','imagent']);
   assert.deepEqual(flt.Bundles, ['com.apple.MobileSMS','com.apple.springboard']);
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'Tweak plist must filter MobileSMS');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'Tweak plist must filter imagent');
-  assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'Tweak plist must filter com.apple.MobileSMS');
 
 
   const appPlist = readPlist('Resources/Info.plist');

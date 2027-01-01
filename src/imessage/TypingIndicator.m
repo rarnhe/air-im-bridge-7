@@ -121,7 +121,7 @@ static BOOL DisplayNativeLayer(void) {
     [screen.view.layer addSublayer:layer];
     if ([layer respondsToSelector:@selector(startGrowAnimation)]) [layer startGrowAnimation];
     [layer startPulseAnimation];
-    return layer.superlayer && !layer.hidden && layer.opacity > 0;
+    return layer.superlayer == screen.view.layer && !layer.hidden;
 }
 
 static BOOL HasOtherTyping(void) {
@@ -159,20 +159,22 @@ static void CheckDisplay(unsigned ticket) {
     if (ticket != state.generation || state.phase != TypingChecking) return;
     if (!StillVisible() || HasOtherTyping()) { CancelTyping(); return; }
     if (ownedMessage && HasVisibleCell()) {
-        state.phase = TypingCell;
+        if (!typing_move(&state, ticket, TypingChecking, TypingCell)) return;
         MsgHookLog(@"typing: native cell visible");
     } else {
         ReleaseMessage();
+        if (ticket != state.generation || state.phase != TypingChecking) return;
         if (!StillVisible() || HasOtherTyping() || HasVisibleCell()) { CancelTyping(); return; }
         if (!DisplayNativeLayer()) { Finish(@"native layer unavailable"); return; }
-        state.phase = TypingLayer;
+        if (!typing_move(&state, ticket, TypingChecking, TypingLayer)) return;
         MsgHookLog(@"typing: native layer attached");
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, typing_duration_ns(arc4random_uniform(1500))),
                    dispatch_get_main_queue(), ^{
         if (ticket != state.generation || state.phase == TypingIdle) return;
         if (!StillVisible()) { CancelTyping(); return; }
-        state.phase = TypingShrinking;
+        if (!typing_move(&state, ticket, TypingLayer, TypingShrinking) &&
+            !typing_move(&state, ticket, TypingCell, TypingShrinking)) return;
         if ([indicator respondsToSelector:@selector(startShrinkAnimation)]) [indicator startShrinkAnimation];
         ReleaseMessage();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
@@ -181,13 +183,17 @@ static void CheckDisplay(unsigned ticket) {
     });
 }
 
-static void Sent(id chat, id message, SEL selector) {
+static void Sent(id chat, id message, SEL selector, Class source) {
     if (!IsBridgeEnabledNow()) return;
     if ([message respondsToSelector:@selector(IMMessage)]) message = [message IMMessage];
     if ([message respondsToSelector:@selector(isTypingMessage)] && [message isTypingMessage]) return;
     NSString *guid = [message respondsToSelector:@selector(guid)] ? [message guid] : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-        MsgHookLog([@"typing send: " stringByAppendingString:NSStringFromSelector(selector)]);
+        static NSMutableDictionary *counts;
+        if (!counts) counts = [NSMutableDictionary dictionary];
+        NSString *key = [NSString stringWithFormat:@"%@ %@", NSStringFromClass(source), NSStringFromSelector(selector)];
+        counts[key] = @([counts[key] unsignedIntegerValue] + 1);
+        MsgHookLog([NSString stringWithFormat:@"typing send: %@ hit=%@", key, counts[key]]);
         id conversation = Current();
         if (!chat || Chat(conversation) != chat || !IsBridgeEnabledNow()) {
             MsgHookLog(@"typing: no matching visible conversation");
@@ -245,21 +251,29 @@ static BOOL Incoming(id self, SEL cmd, id message) {
     });
     return incoming(self,cmd,message);
 }
+static void (*sendTranscript)(id,SEL,id);
+static void SendTranscript(id self, SEL cmd, id msg) {
+    sendTranscript(self,cmd,msg);
+    UIViewController *controller = self;
+    if (![NSThread isMainThread] || !controller.isViewLoaded || !controller.view.window) return;
+    screen = controller;
+    Sent(Chat(Current()),msg,cmd,[self class]);
+}
 static void SendIM(id self, SEL cmd, id msg) {
     sendIM(self,cmd,msg);
-    Sent(self,msg,cmd);
+    Sent(self,msg,cmd,[self class]);
 }
 static void SendAdjusted(id self, SEL cmd, id msg, BOOL adjusting) {
     sendAdjusted(self,cmd,msg,adjusting);
-    Sent(self,msg,cmd);
+    Sent(self,msg,cmd,[self class]);
 }
 static void SendCK(id self, SEL cmd, id msg, BOOL compose) {
     sendCK(self,cmd,msg,compose);
-    Sent(Chat(self),msg,cmd);
+    Sent(Chat(self),msg,cmd,[self class]);
 }
 static void SendService(id self, SEL cmd, id msg, id service, BOOL compose) {
     sendService(self,cmd,msg,service,compose);
-    Sent(Chat(self),msg,cmd);
+    Sent(Chat(self),msg,cmd,[self class]);
 }
 
 #define HOOK(cls,name,fn,old,sig) InstallChecked(cls, NSSelectorFromString(@name), (IMP)fn, (IMP *)&old, sig)
@@ -267,6 +281,7 @@ void InstallTypingHooks(void) {
     Class vc = NSClassFromString(@"CKTranscriptController");
     Class ck = NSClassFromString(@"CKConversation");
     Class chat = NSClassFromString(@"IMChat");
+    HOOK(vc,"sendMessage:",SendTranscript,sendTranscript,"v@");
     HOOK(vc,"viewDidAppear:",Appeared,appeared,"vB");
     HOOK(vc,"viewDidDisappear:",Gone,gone,"vB");
     HOOK(vc,"viewDidLayoutSubviews",Layout,layout,"v");

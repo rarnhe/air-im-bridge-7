@@ -40,7 +40,7 @@ export function syncManifest(check = false): void {
   const generated = 'Generated from app.manifest.json by scripts/manifest.ts';
   emit('src/manifest.mk', '# ' + generated + '\n' +
     Object.entries(vars).map(([k,v]) => k + '=' + v + '\n').join(''));
-  const native = { APP_BUNDLE_ID:m.bundleId, APP_RUNTIME_DIR:m.runtimeDir,
+  const native = { APP_EXECUTABLE:m.name, APP_BUNDLE_ID:m.bundleId, APP_RUNTIME_DIR:m.runtimeDir,
     APP_NOTIFY_PREFIX:m.notifyPrefix, APP_DAEMON_NAME:m.daemonName, APP_DEFAULT_TITLE:m.defaultTitle };
   emit('src/Manifest.h', '// ' + generated + '\n#pragma once\n' +
     Object.entries(native).map(([k,v]) => '#define ' + k + ' ' + JSON.stringify(v) + '\n').join(''));

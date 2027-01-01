@@ -96,6 +96,15 @@ static NSString *ResolveTargetAppBundlePath(id icon) {
             }
         }
     }
+    // iOS 7 user apps live in UUID containers. Only scan if both icon APIs failed.
+    static NSString *cachedPath;
+    if (cachedPath && [[NSFileManager defaultManager] fileExistsAtPath:cachedPath]) return cachedPath;
+    NSString *root = @"/var/mobile/Applications";
+    for (NSString *uuid in [[NSFileManager defaultManager] contentsOfDirectoryAtPath:root error:nil]) {
+        NSString *app = [[root stringByAppendingPathComponent:uuid] stringByAppendingPathComponent:@APP_EXECUTABLE ".app"];
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[app stringByAppendingPathComponent:@"Info.plist"]];
+        if ([info[@"CFBundleIdentifier"] isEqualToString:kBundleID]) { cachedPath = [app copy]; return app; }
+    }
     return nil;
 }
 

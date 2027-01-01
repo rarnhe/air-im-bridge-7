@@ -128,6 +128,12 @@ static void test_typing(void) {
     assert(typing_move(&s, second, TypingChecking, TypingLayer));
     assert(typing_move(&s, second, TypingLayer, TypingShrinking));
     assert(typing_move(&s, second, TypingShrinking, TypingIdle));
+    unsigned third = typing_begin(&s);
+    assert(typing_move(&s, third, TypingWaiting, TypingChecking));
+    assert(typing_move(&s, third, TypingChecking, TypingCell));
+    assert(!typing_move(&s, second, TypingCell, TypingShrinking));
+    assert(typing_move(&s, third, TypingCell, TypingShrinking));
+    assert(typing_move(&s, third, TypingShrinking, TypingIdle));
     for (unsigned i = 0; i < 1500; ++i)
         assert(typing_duration_ns(i) == 3000000000LL + 1000000LL * i);
 }

@@ -14,9 +14,19 @@
 | 轨道 | 验收项目 |
 | --- | --- |
 | Ubuntu 和 Windows | GCC、Clang、ASan、UBSan、Node 配置测试、TypeScript 和宿主检查 |
-| iOS 7 arm64 | Theos 构建、Mach-O 和权限、IPA 及 DEB 结构、确认没有 SpringBoard 插件、BulletinBoard 包和旧 banner.json 初始化 |
+| iOS 7 arm64 | Theos 构建、Mach-O 和权限、IPA 及 DEB 结构、检查同一插件的三个注入目标、图标和 ChatKit 符号，排除独立 SpringBoard 插件、BulletinBoard 包及旧 banner.json 初始化 |
+
+## 静音开关与输入提示回归
+
+- 本地 `npm test` 通过。输入状态测试覆盖同会话多入口合并、旧定时器失效、取消、后备图层撤回及 1500 种时长。配置隔离、富文本、无 Node 嵌入及项目检查通过。
+- CI 解包验证 IPA 不含 UIApplicationMain，单个 Tweak 的过滤配置包含 SpringBoard、MobileSMS、imagent。检查图标和原生输入图层符号，并排除旧横幅控制器。
+- 自动测试无法证明设备上的私有方法签名、触摸事件、缓存刷新及动画绘制效果。以本页顶部链接中的最新提交检查为准。
 
 ## 待 iOS 7 真机复核
+
+- 连续点击桌面图标两次，间隔超过 250 毫秒，检查无启动动画、声音或角标变化。核对开关图标、state 文件、重启桌面后的恢复与其他图标的正常启动。
+- 观察输入提示在键盘收放、横竖屏切换时的位置，核对原生 Cell 或 Layer 日志、撤回原因及回复等待结果。
+
 
 1. 未登录打开信息，连续向普通联系人发送三条文字，确认单个原生提示消失，两个配置会话均无回复。
 2. 发送后切换会话或收到真实消息，检查旧提示撤回且不影响新会话。

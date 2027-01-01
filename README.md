@@ -15,8 +15,14 @@
 - 发送 JSON 对象时，按目标应用校验字段和类型，递归合并，数组整体替换。空的嵌套对象可清空对应分组。成功落盘后回复“收到！”。格式错误、文件缺失或保存失败时返回提示。
 - AirBanner7 支持 `banner` 和最多 32 个 `apps` 覆盖项。位置比例 0 到 1，字号非负。AirVoice7 支持 ASR、LLM 的 URL、密钥和模型名、唤醒词数组和 1 到 15000 毫秒的整数超时。
 - 其他联系人不访问配置，不收到自动文字回复。已登录时普通消息沿用原有发送流程。群聊不参与配置。
-- MobileSMS 使用 IMChat 的原生输入项。连续发送共用一次提示，切换会话或收到消息时撤回。仅移除自己创建的项。配置请求通过消息 GUID 等待撤回通知，若接口缺失或进程退出，最长等待 6 秒后继续处理。
-- 配置守护进程以 mobile 运行，使用本地 Unix 套接字，按请求顺序读写。AirImessage7 不再安装 SpringBoard 或 BulletinBoard 插件，不负责横幅样式、桌面图标切换和系统弹窗处理。
+- MobileSMS 同时监听 CKTranscriptController、CKConversation 和 IMChat 发送入口。优先使用当前会话的原生输入状态。若没有可用的输入消息或没有显示原生气泡，则在当前会话输入栏上方挂载 ChatKit 的 CKTypingIndicatorLayer。连续发送共享提示，来信、切换会话或关闭开关时撤回。该提示是本机模拟，不能据此判断对方是否真的在输入。
+- 配置服务以 mobile 运行，通过本地 Unix 套接字按顺序处理请求。收到撤回通知后处理配置。若系统没有提供一致的消息 GUID 或进程退出，最多等待 6 秒。普通账号不生成自动回复。
+
+## 桌面开关与真机排查
+
+更新时请同时安装 IPA 和 DEB，并确保 SpringBoard 已重新加载。单个插件按进程分工，SpringBoard 只负责拦截本应用启动和刷新图标。IPA 备用入口只发送通知，不创建窗口、播放声音或更改角标。守护进程是开关状态的唯一写入者，保存成功才通知刷新。没有横幅定制或 BulletinBoard 插件。
+
+日志文件为 `/var/mobile/Library/AirImessage7/airimessage7d.log`。检查 `hook` 的方法签名与安装结果，点击图标后检查 `icon tap blocked` 与 `icon loaded`。发送消息后检查 `typing send`、`typing support`、`native cell visible` 或 `native layer attached`，再检查 `typing end`。配置回复若记录 `typing timeout`，说明没有及时收到撤回通知。图层挂载日志不能代替真机视觉检查。
 
 ## 构建配置
 
