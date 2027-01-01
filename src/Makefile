@@ -11,7 +11,7 @@ AirImessage7_FILES = main.m
 AirImessage7_FRAMEWORKS = UIKit Foundation AudioToolbox
 AirImessage7_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
 
-SUBPROJECTS += daemon springboard bulletin imessage
+SUBPROJECTS += daemon imessage
 
 include $(THEOS_MAKE_PATH)/application.mk
 include $(THEOS_MAKE_PATH)/aggregate.mk

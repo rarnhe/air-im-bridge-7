@@ -167,6 +167,7 @@ mkdir -p "${STAGE_SRC}" "${OUT_DIR}"
 # Copy src/ to out-of-tree build directory so workspace src/ never gets nested .theos/ or obj/ dirs
 cp -a "${REPO_ROOT}/src/." "${STAGE_SRC}/"
 cp -a "${REPO_ROOT}/Resources" "${STAGE_SRC}/Resources"
+node -e 'const fs=require("fs"); process.stdout.write(JSON.stringify(fs.readFileSync(process.argv[1],"utf8"))) ' "${STAGE_SRC}/daemon/config.js" > "${STAGE_SRC}/daemon/config.inc"
 
 # Strip any CRLF line endings from Windows checkouts inside the sandbox only
 find "${STAGE_SRC}" -type f \( -name "Makefile" -o -name "*.mk" -o -name "*.m" -o -name "*.h" -o -name "*.c" -o -name "*.plist" -o -name "control" -o -name "*.sh" \) -exec sed -i 's/\r$//' {} +
@@ -204,7 +205,7 @@ rm -f "${IPA_PATH}"
 )
 echo "==> Built IPA: ${IPA_PATH}"
 
-# 2. Package jailbreak .deb (MobileSubstrate tweaks + BulletinBoard bundle + daemon + LaunchDaemon plist)
+# 2. Package jailbreak .deb (MobileSubstrate tweak + daemon + LaunchDaemon plist)
 DEB_WORK="${BUILD_ROOT}/deb_work"
 mkdir -p "${DEB_WORK}/DEBIAN"
 
@@ -216,10 +217,6 @@ find "${DEB_WORK}" -type d -exec chmod 0755 {} +
 chmod 0755 "${DEB_WORK}/usr/local/bin/airimessage7d"
 chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib"
 chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist"
-chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib"
-chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.plist"
-chmod 0755 "${DEB_WORK}/System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/AirImessage7Bulletin"
-chmod 0644 "${DEB_WORK}/System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/Info.plist"
 chmod 0644 "${DEB_WORK}/Library/LaunchDaemons/com.airimessage7.daemon.plist"
 
 INSTALLED_SIZE="$(du --exclude=DEBIAN -ks "${DEB_WORK}" | cut -f1)"
@@ -251,53 +248,20 @@ fi
 if [ ! -f /var/mobile/Library/AirImessage7/state ]; then
     printf "0" > /var/mobile/Library/AirImessage7/state
 fi
-if [ -f /var/mobile/Library/AirImessage7/banner.plist ]; then
-    mv -f /var/mobile/Library/AirImessage7/banner.plist /var/mobile/Library/AirImessage7/banner.plist.bak 2>/dev/null || true
-fi
-rm -rf /var/mobile/MessageBridge
-
-if [ ! -f /var/mobile/Library/AirImessage7/banner.json ]; then
-    cat > /var/mobile/Library/AirImessage7/banner.json <<'JSON_EOF'
-{
-  "banner": {
-    "top_offset_ratio": 0.9,
-    "show_title": false,
-    "font_size": 15.0
-  },
-  "apps": {
-    "com.apple.MobileSMS": {
-      "show_title": true
-    },
-    "com.apple.mobileslideshow": {
-      "font_size": 5
-    }
-  }
-}
-JSON_EOF
-fi
-
 chown -R mobile:mobile /var/mobile/Library/AirImessage7 2>/dev/null || true
 chmod 0755 /var/mobile/Library/AirImessage7 2>/dev/null || true
-chmod 0644 /var/mobile/Library/AirImessage7/state /var/mobile/Library/AirImessage7/banner.json 2>/dev/null || true
+chmod 0644 /var/mobile/Library/AirImessage7/state 2>/dev/null || true
 chown root:wheel \
     /Library/LaunchDaemons/com.airimessage7.daemon.plist \
     /usr/local/bin/airimessage7d \
     /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.plist 2>/dev/null || true
-chown -R root:wheel /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle 2>/dev/null || true
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist 2>/dev/null || true
 chmod 0644 \
     /Library/LaunchDaemons/com.airimessage7.daemon.plist \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.plist \
-    /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/Info.plist 2>/dev/null || true
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist 2>/dev/null || true
 chmod 0755 \
     /usr/local/bin/airimessage7d \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib \
-    /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle \
-    /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/AirImessage7Bulletin 2>/dev/null || true
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib 2>/dev/null || true
 launchctl unload /Library/LaunchDaemons/com.airimessage7.daemon.plist 2>/dev/null || true
 launchctl load -w /Library/LaunchDaemons/com.airimessage7.daemon.plist 2>/dev/null || true
 killall -9 imagent 2>/dev/null || true

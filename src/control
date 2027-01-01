@@ -5,7 +5,7 @@ Conflicts: com.local.imagentbridge
 Replaces: com.local.imagentbridge
 Version: 1.0.0
 Architecture: iphoneos-arm
-Description: Headless iOS 7 iPad Air iMessage activation bridge, bottom banner hijack, and sequential bulletin daemon.
+Description: Headless iOS 7 iPad Air iMessage activation bridge, local typing indicators and configuration conversations.
 Maintainer: AirImessage7
 Author: AirImessage7
 Section: Tweaks

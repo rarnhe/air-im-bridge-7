@@ -16,7 +16,6 @@ const MH_MAGIC_64 = 0xfeedfacf;
 const CPU_TYPE_ARM64 = 0x0100000c;
 const MH_EXECUTE = 0x2;
 const MH_DYLIB = 0x6;
-const MH_BUNDLE = 0x8;
 const LC_VERSION_MIN_IPHONEOS = 0x25;
 const LC_BUILD_VERSION = 0x32;
 
@@ -493,31 +492,8 @@ function verifyDeb(): void {
     assert.ok(postinstText.includes('/var/mobile/MessageBridge/.state'), 'DEBIAN/postinst missing legacy .state migration');
     assert.ok(postinstText.includes('rm -rf /var/mobile/MessageBridge'), 'DEBIAN/postinst missing legacy MessageBridge dir cleanup');
     assert.ok(postinstText.includes('/var/mobile/Library/AirImessage7/state'), 'DEBIAN/postinst missing /var/mobile/Library/AirImessage7/state initialization');
-    assert.ok(
-      postinstText.includes('mv -f /var/mobile/Library/AirImessage7/banner.plist /var/mobile/Library/AirImessage7/banner.plist.bak'),
-      'DEBIAN/postinst missing legacy banner.plist -> banner.plist.bak backup cleanup'
-    );
-    assert.ok(!postinstText.includes('PLIST_EOF'), 'DEBIAN/postinst must no longer emit banner.plist');
-    assert.ok(!postinstText.includes('> /var/mobile/Library/AirImessage7/banner.plist'), 'DEBIAN/postinst must not write banner.plist');
-    assert.ok(!postinstText.includes('<key>banner</key>'), 'DEBIAN/postinst must not contain plist XML template');
-    assert.ok(postinstText.includes('/var/mobile/Library/AirImessage7/banner.json'), 'DEBIAN/postinst missing /var/mobile/Library/AirImessage7/banner.json initialization');
-    const jsonMatch = /<<'JSON_EOF'\r?\n([\s\S]*?)\r?\nJSON_EOF/.exec(postinstText);
-    assert.ok(jsonMatch, 'DEBIAN/postinst missing JSON_EOF heredoc');
-    const defaultBannerJson = JSON.parse(jsonMatch[1]) as {
-      banner?: { top_offset_ratio?: number; show_title?: boolean; font_size?: number };
-      apps?: Record<string, { show_title?: boolean; font_size?: number }>;
-    };
-    assert.equal(defaultBannerJson.banner?.top_offset_ratio, 0.9);
-    assert.equal(defaultBannerJson.banner?.show_title, false);
-    assert.equal(defaultBannerJson.banner?.font_size, 15.0);
-    assert.equal(defaultBannerJson.apps?.['com.apple.MobileSMS']?.show_title, true);
-    assert.equal(defaultBannerJson.apps?.['com.apple.mobileslideshow']?.font_size, 5);
-    assert.ok(
-      postinstText.includes('chmod 0644 /var/mobile/Library/AirImessage7/state /var/mobile/Library/AirImessage7/banner.json'),
-      'DEBIAN/postinst missing 0644 permission for banner.json'
-    );
+    assert.ok(!postinstText.includes("banner.json"));
     assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
-    assert.ok(postinstText.includes('chown -R root:wheel /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle'), 'DEBIAN/postinst missing bundle chown root:wheel');
     assert.ok(postinstText.includes('launchctl load -w /Library/LaunchDaemons/com.airimessage7.daemon.plist'), 'DEBIAN/postinst missing LaunchDaemon load');
     assert.ok(postinstText.includes('killall -9 imagent'), 'DEBIAN/postinst missing imagent restart');
     assert.ok(postinstText.includes('killall -9 MobileSMS'), 'DEBIAN/postinst missing MobileSMS restart');
@@ -532,25 +508,16 @@ function verifyDeb(): void {
     const dataModes = parseTarListingModes(dataListing);
     assertArchiveMode(dataModes, './Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib', '-rwxr-xr-x');
     assertArchiveMode(dataModes, './Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist', '-rw-r--r--');
-    assertArchiveMode(dataModes, './Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib', '-rwxr-xr-x');
-    assertArchiveMode(dataModes, './Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.plist', '-rw-r--r--');
-    assertArchiveMode(dataModes, './System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/AirImessage7Bulletin', '-rwxr-xr-x');
-    assertArchiveMode(dataModes, './System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/Info.plist', '-rw-r--r--');
+    assert.doesNotMatch(dataListing, /AirImessage7SpringBoard|BulletinBoardPlugins|banner\.json/);
     assertArchiveMode(dataModes, './usr/local/bin/airimessage7d', '-rwxr-xr-x');
     assertArchiveMode(dataModes, './Library/LaunchDaemons/com.airimessage7.daemon.plist', '-rw-r--r--');
 
     const msgDylib = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', 'AirImessage7IM.dylib');
     const msgPlist = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', 'AirImessage7IM.plist');
-    const tweakDylib = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', 'AirImessage7SpringBoard.dylib');
-    const tweakPlist = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', 'AirImessage7SpringBoard.plist');
-    const bbBin = path.join(dataDir, 'System', 'Library', 'BulletinBoardPlugins', 'AirImessage7Bulletin.bundle', 'AirImessage7Bulletin');
-    const bbPlist = path.join(dataDir, 'System', 'Library', 'BulletinBoardPlugins', 'AirImessage7Bulletin.bundle', 'Info.plist');
     const daemonBin = path.join(dataDir, 'usr', 'local', 'bin', 'airimessage7d');
     const ldPlist = path.join(dataDir, 'Library', 'LaunchDaemons', 'com.airimessage7.daemon.plist');
 
     verifyArm64MachoBuffer(fs.readFileSync(msgDylib), [MH_DYLIB], 'AirImessage7IM.dylib');
-    verifyArm64MachoBuffer(fs.readFileSync(tweakDylib), [MH_DYLIB], 'AirImessage7SpringBoard.dylib');
-    verifyArm64MachoBuffer(fs.readFileSync(bbBin), [MH_BUNDLE, MH_DYLIB], 'AirImessage7Bulletin.bundle/AirImessage7Bulletin');
     verifyArm64MachoBuffer(fs.readFileSync(daemonBin), [MH_EXECUTE], 'usr/local/bin/airimessage7d');
 
     const mp = asDict(parsePlistXml(fs.readFileSync(msgPlist, 'utf8')), 'AirImessage7IM.plist');
@@ -558,21 +525,13 @@ function verifyDeb(): void {
     assert.ok(Array.isArray(mpFilter.Executables) && mpFilter.Executables.includes('MobileSMS'));
     assert.ok(Array.isArray(mpFilter.Executables) && mpFilter.Executables.includes('imagent'));
 
-    const tp = asDict(parsePlistXml(fs.readFileSync(tweakPlist, 'utf8')), 'AirImessage7SpringBoard.plist');
-    const tpFilter = asDict(tp.Filter, 'AirImessage7SpringBoard.plist Filter');
-    assert.ok(Array.isArray(tpFilter.Bundles) && tpFilter.Bundles.includes('com.apple.springboard'));
-
-    const bp = asDict(parsePlistXml(fs.readFileSync(bbPlist, 'utf8')), 'AirImessage7Bulletin.bundle/Info.plist');
-    assert.equal(bp.CFBundleIdentifier, 'com.local.airimessage7.bulletin');
-    assert.equal(bp.NSPrincipalClass, 'AirImessage7BulletinDataProvider');
-
     const lp = asDict(parsePlistXml(fs.readFileSync(ldPlist, 'utf8')), 'com.airimessage7.daemon.plist');
     assert.equal(lp.Label, 'com.airimessage7.daemon');
     assert.deepEqual(lp.ProgramArguments, ['/usr/local/bin/airimessage7d']);
     assert.equal(lp.RunAtLoad, true);
     assert.equal(lp.KeepAlive, true);
 
-    console.log('  [OK] DEB DEBIAN/{control,postinst,prerm}, paths, permissions, plists, and all 4 arm64 Mach-O binaries verified.');
+    console.log('  [OK] DEB DEBIAN/{control,postinst,prerm}, paths, permissions, plists, and both arm64 Mach-O binaries verified.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

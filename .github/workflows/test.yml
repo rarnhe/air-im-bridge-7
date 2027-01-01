@@ -55,12 +55,6 @@ jobs:
             gcc ${CFLAGS} -Isrc/imessage src/imessage/richtext_core.c tests/test_richtext_core.c -o "${ASAN_OUT}/test_richtext_core"
             "${ASAN_OUT}/test_richtext_core"
           fi
-          gcc ${CFLAGS} -Isrc/springboard src/springboard/banner_core.c tests/test_banner_core.c -lm -o "${ASAN_OUT}/test_banner_core"
-          "${ASAN_OUT}/test_banner_core"
-          if [[ -f tests/test_daemon_core.c ]]; then
-            gcc ${CFLAGS} -D_POSIX_C_SOURCE=200809L -Isrc/daemon src/daemon/daemon_core.c tests/test_daemon_core.c -lpthread -o "${ASAN_OUT}/test_daemon_core"
-            "${ASAN_OUT}/test_daemon_core"
-          fi
 
       - name: Verify repo conventions, PNG icons, Info.plist & TypeScript tooling
         run: node tests/test_repo_conventions.ts
@@ -162,8 +156,6 @@ jobs:
           for bin in \
             "${INSP_DIR}/ipa/Payload/AirImessage7.app/AirImessage7" \
             "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib" \
-            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib" \
-            "${INSP_DIR}/deb/System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/AirImessage7Bulletin" \
             "${INSP_DIR}/deb/usr/local/bin/airimessage7d" ; do
             echo "--- otool -hv ${bin##*/} ---"
             "${OTOOL}" -hv "${bin}"

@@ -15,6 +15,7 @@
 #include <time.h>
 
 #include "message_core.h"
+#import "../ConfigChannel.h"
 #include "richtext_core.h"
 
 static const char *kNotifyToggle = "com.local.airimessage7.toggle";
@@ -26,10 +27,8 @@ static int gToggleToken = NOTIFY_TOKEN_INVALID;
 static int gToggleWatchToken = NOTIFY_TOKEN_INVALID;
 static int gStartWatchToken = NOTIFY_TOKEN_INVALID;
 static int gStopWatchToken = NOTIFY_TOKEN_INVALID;
-static int gDownlinkListenFd = -1;
 
 static __weak id gActiveSession = nil;
-static unsigned char gLastChatStyle = 45; /* '-' for 1-on-1 iMessage */
 
 static void MsgHookLog(NSString *msg) {
     if (!msg) return;
@@ -842,17 +841,62 @@ static NSString *ExtractChatIdentifier(id chat);
 static NSString *ExtractMessageText(id message);
 static NSString *ExtractMessageGuid(id message);
 
+@interface NSObject (AirTyping)
+- (id)_newInitialTypingIndicatorChatItem;
+- (void)_beginChatItemChanges;
+- (void)_appendChatItem:(id)item;
+- (void)_removeChatItem:(id)item;
+- (void)_endChatItemChanges;
+- (NSArray *)chatItems;
+@end
+
+static NSString *TypingDone(NSString *guid) {
+    return [@"com.local.airimessage7.done." stringByAppendingString:guid];
+}
+
+// MobileSMS only. Keep a separate identity per chat and remove only our own item.
+static char typingKey;
+static void AnimateTyping(id chat, NSString *guid) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSMutableArray *pending = objc_getAssociatedObject(chat, &typingKey);
+        if (pending) { [pending addObject:guid]; return; }
+        pending = [NSMutableArray arrayWithObject:guid];
+        objc_setAssociatedObject(chat, &typingKey, pending, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 750 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            id item = nil;
+            if (IsBridgeEnabledNow() && [chat respondsToSelector:@selector(_newInitialTypingIndicatorChatItem)] &&
+                [chat respondsToSelector:@selector(_beginChatItemChanges)] &&
+                [chat respondsToSelector:@selector(_endChatItemChanges)] &&
+                [chat respondsToSelector:@selector(_appendChatItem:)] &&
+                [chat respondsToSelector:@selector(_removeChatItem:)] &&
+                [chat respondsToSelector:@selector(chatItems)]) {
+                item = [chat _newInitialTypingIndicatorChatItem];
+                if (item) {
+                    [chat _beginChatItemChanges];
+                    [chat _appendChatItem:item];
+                    [chat _endChatItemChanges];
+                }
+            }
+            if (!item) MsgHookLog(@"Native typing item unavailable");
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (3000 + arc4random_uniform(1500)) * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{
+                NSArray *items = item ? [chat chatItems] : nil;
+                if (items && [items indexOfObjectIdenticalTo:item] != NSNotFound) {
+                    [chat _beginChatItemChanges];
+                    [chat _removeChatItem:item];
+                    [chat _endChatItemChanges];
+                }
+                objc_setAssociatedObject(chat, &typingKey, nil, OBJC_ASSOCIATION_ASSIGN);
+                for (NSString *key in pending) notify_post(TypingDone(key).UTF8String);
+            });
+        });
+    });
+}
+
 static void hook_IMChat_sendMessage(id self, SEL _cmd, id message) {
-    if (gIsMobileSMS && IsBridgeEnabledNow()) {
-        NSString *chatIdent = ExtractChatIdentifier(self);
-        NSString *msgGuid = ExtractMessageGuid(message);
-        NSString *msgText = ExtractMessageText(message);
-        MsgHookLog([NSString stringWithFormat:@"[MobileSMS] IMChat sendMessage: chat=%@ guid=%@ text_len=%lu",
-                    chatIdent ?: @"", msgGuid ?: @"", (unsigned long)msgText.length]);
-    }
-    if (orig_IMChat_sendMessage) {
-        orig_IMChat_sendMessage(self, _cmd, message);
-    }
+    if (orig_IMChat_sendMessage) orig_IMChat_sendMessage(self, _cmd, message);
+    if (gIsMobileSMS && IsBridgeEnabledNow() && ExtractMessageText(message).length)
+        AnimateTyping(self, ExtractMessageGuid(message));
 }
 
 /* ==================== Stage 1C: Markdown & Lightweight HTML Bubble Rendering ==================== */
@@ -1683,57 +1727,48 @@ static NSString *ExtractMessageGuid(id message) {
         NSString *g = [message guid];
         if ([g isKindOfClass:[NSString class]] && g.length > 0) return g;
     }
-    return [[NSUUID UUID] UUIDString];
+    static char guidKey;
+    @synchronized (message) {
+        NSString *guid = objc_getAssociatedObject(message, &guidKey);
+        if (!guid) {
+            guid = [[NSUUID UUID] UUIDString];
+            objc_setAssociatedObject(message, &guidKey, guid, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return guid;
+    }
 }
 
-static void SendUplinkAsync(NSString *recipient, NSString *text, NSString *guid) {
-    NSString *rCopy = [recipient copy] ?: @IMB_DEFAULT_BRIDGE_HANDLE;
-    NSString *tCopy = [text copy] ?: @"";
-    NSString *gCopy = [guid copy] ?: @"";
+static void InjectReply(id session, NSString *sender, NSString *text, unsigned char style);
 
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        char jsonBuf[16384];
-        if (imb_build_uplink_json([rCopy UTF8String], [tCopy UTF8String], [gCopy UTF8String],
-                                  jsonBuf, sizeof(jsonBuf)) < 0) {
-            return;
-        }
-        uint16_t port = imb_get_daemon_port();
-        char httpBuf[18432];
-        int httpLen = imb_build_http_post("127.0.0.1", port, "/uplink", jsonBuf, httpBuf, sizeof(httpBuf));
-        if (httpLen <= 0) {
-            return;
-        }
-
-        int fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) {
-            return;
-        }
-        struct timeval tv;
-        tv.tv_sec = 2;
-        tv.tv_usec = 0;
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-        struct sockaddr_in addr;
-        memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(port);
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-
-        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-            size_t totalSent = 0;
-            while (totalSent < (size_t)httpLen) {
-                ssize_t w = send(fd, httpBuf + totalSent, (size_t)httpLen - totalSent, 0);
-                if (w <= 0) break;
-                totalSent += (size_t)w;
+static void QueueConfig(id session, NSString *sender, NSString *text, NSString *guid, unsigned char style) {
+    // Keep requests in send order even if the UI finishes multiple indicators at once.
+    static dispatch_queue_t requests;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ requests = dispatch_queue_create("airimessage7.commands", DISPATCH_QUEUE_SERIAL); });
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block int token = NOTIFY_TOKEN_INVALID;
+    notify_register_dispatch(TypingDone(guid).UTF8String, &token, dispatch_get_main_queue(),
+                             ^(int t){ dispatch_semaphore_signal(done); });
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC);
+    dispatch_async(requests, ^{
+        // MobileSMS may have exited or used a different GUID. Never block imagent's main thread.
+        dispatch_semaphore_wait(done, deadline);
+        if (token != NOTIFY_TOKEN_INVALID) notify_cancel(token);
+        if (!IsBridgeEnabledNow()) return;
+        NSData *request = [NSJSONSerialization dataWithJSONObject:@{@"account":sender, @"text":text}
+                                                        options:0 error:nil];
+        NSString *reply = nil;
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd >= 0) {
+            SetTimeouts(fd);
+            struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = CONFIG_SOCKET};
+            if (!connect(fd, (struct sockaddr *)&address, sizeof(address)) && SendFrame(fd, request)) {
+                NSData *data = ReadFrame(fd);
+                if (data) reply = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
             }
-            char sink[256];
-            recv(fd, sink, sizeof(sink), 0);
-            MsgHookLog([NSString stringWithFormat:@"Uplink forwarded to 127.0.0.1:%u (%@)", port, tCopy]);
-        } else {
-            MsgHookLog([NSString stringWithFormat:@"Uplink connect failed 127.0.0.1:%u errno=%d", port, errno]);
+            close(fd);
         }
-        close(fd);
+        InjectReply(session, sender, reply ?: @"无法确认配置状态，请重新查询。", style);
     });
 }
 
@@ -1773,7 +1808,6 @@ static BOOL HasRealLoggedInIMessageAccount(void) {
 
 static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char style) {
     gActiveSession = session;
-    gLastChatStyle = style;
 
     NSString *chatIdent = ExtractChatIdentifier(chat);
     NSString *msgText = ExtractMessageText(message);
@@ -1831,10 +1865,9 @@ static BOOL TryInterceptOutgoing(id session, id message, id chat, unsigned char 
         MsgHookLog([NSString stringWithFormat:@"[imagent] Marked outgoing message sent+delivered (chat=%@, guid=%@)", chatIdent, msgGuid]);
     });
 
-    NSString *uplinkRecipient = imb_is_local_virtual_handle([chatIdent UTF8String])
-        ? chatIdent
-        : @IMB_DEFAULT_BRIDGE_HANDLE;
-    SendUplinkAsync(uplinkRecipient, msgText, msgGuid);
+    const char *account = imb_config_account(chatIdent.UTF8String, style);
+    if (account && strlen(chatIdent.UTF8String) == [chatIdent lengthOfBytesUsingEncoding:NSUTF8StringEncoding])
+        QueueConfig(session, [NSString stringWithUTF8String:account], msgText, msgGuid, style);
     return YES;
 }
 
@@ -2212,22 +2245,16 @@ static id FindActiveIMessageSession(void) {
     return sess;
 }
 
-static void InjectFZMessageOnMainThread(const imb_fz_message_spec_t *specCopy) {
-    if (!imb_validate_fz_message_spec(specCopy)) {
-        return;
-    }
-    NSString *sender = [NSString stringWithUTF8String:specCopy->sender] ?: @IMB_DEFAULT_BRIDGE_HANDLE;
-    NSString *text = [NSString stringWithUTF8String:specCopy->text] ?: @"";
-    NSString *guid = [NSString stringWithUTF8String:specCopy->guid] ?: [[NSUUID UUID] UUIDString];
-    uint64_t flags = specCopy->flags;
-    NSDate *msgDate = [NSDate dateWithTimeIntervalSince1970:specCopy->timestamp];
-
+static void InjectReply(id session, NSString *sender, NSString *text, unsigned char style) {
+    NSString *guid = [[NSUUID UUID] UUIDString];
+    uint64_t flags = IMB_FZ_FLAG_INCOMING_DEFAULT;
+    NSDate *msgDate = [NSDate date];
     dispatch_async(dispatch_get_main_queue(), ^{
         dlopen("/System/Library/PrivateFrameworks/IMFoundation.framework/IMFoundation", RTLD_LAZY);
         dlopen("/System/Library/PrivateFrameworks/IMDaemonCore.framework/IMDaemonCore", RTLD_LAZY);
 
         Class fzClass = objc_getClass("FZMessage");
-        id session = FindActiveIMessageSession();
+        if (!IsBridgeEnabledNow()) return;
         if (!fzClass || !session) {
             MsgHookLog([NSString stringWithFormat:@"Downlink drop: fzClass=%p session=%p", fzClass, session]);
             return;
@@ -2250,87 +2277,11 @@ static void InjectFZMessageOnMainThread(const imb_fz_message_spec_t *specCopy) {
         if ([msg respondsToSelector:@selector(setIsDelivered:)]) [msg setIsDelivered:YES];
 
         if ([session respondsToSelector:@selector(didReceiveMessage:forChat:style:)]) {
-            [session didReceiveMessage:msg forChat:sender style:gLastChatStyle];
-            MsgHookLog([NSString stringWithFormat:@"Injected FZMessage from %@: %@", sender, text]);
+            [session didReceiveMessage:msg forChat:sender style:style];
         } else {
             MsgHookLog(@"Active IMDServiceSession missing didReceiveMessage:forChat:style:");
         }
     });
-}
-
-static void *DownlinkServerThread(void *arg) {
-    (void)arg;
-    uint16_t port = imb_get_inject_port();
-    int listenFd = socket(AF_INET, SOCK_STREAM, 0);
-    if (listenFd < 0) {
-        MsgHookLog(@"Failed to create downlink socket");
-        return NULL;
-    }
-
-    int yes = 1;
-    setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-
-    if (bind(listenFd, (struct sockaddr *)&addr, sizeof(addr)) != 0 ||
-        listen(listenFd, 16) != 0) {
-        MsgHookLog([NSString stringWithFormat:@"Downlink bind/listen failed on 127.0.0.1:%u errno=%d", port, errno]);
-        close(listenFd);
-        return NULL;
-    }
-
-    gDownlinkListenFd = listenFd;
-    MsgHookLog([NSString stringWithFormat:@"Downlink FZMessage listener started on 127.0.0.1:%u", port]);
-
-    while (1) {
-        int clientFd = accept(listenFd, NULL, NULL);
-        if (clientFd < 0) {
-            if (errno == EINTR) continue;
-            break;
-        }
-
-        struct timeval tv;
-        tv.tv_sec = 2;
-        tv.tv_usec = 0;
-        setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-        char buf[16384];
-        size_t total = 0;
-        while (total + 1 < sizeof(buf)) {
-            ssize_t r = recv(clientFd, buf + total, sizeof(buf) - 1 - total, 0);
-            if (r <= 0) break;
-            total += (size_t)r;
-            buf[total] = '\0';
-            if (strchr(buf, '\n') != NULL && strncmp(buf, "POST ", 5) != 0) {
-                break;
-            }
-            if (strchr(buf, '}') != NULL && strncmp(buf, "POST ", 5) != 0) {
-                break;
-            }
-        }
-
-        imb_fz_message_spec_t spec;
-        int rc = imb_parse_downlink_payload(buf, total, &spec);
-        if (rc == 0 && imb_validate_fz_message_spec(&spec)) {
-            InjectFZMessageOnMainThread(&spec);
-            const char *okResp = (strncmp(buf, "POST ", 5) == 0)
-                ? "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}"
-                : "{\"ok\":true}\n";
-            send(clientFd, okResp, strlen(okResp), 0);
-        } else {
-            const char *errResp = (strncmp(buf, "POST ", 5) == 0)
-                ? "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\":false}"
-                : "{\"ok\":false}\n";
-            send(clientFd, errResp, strlen(errResp), 0);
-        }
-        close(clientFd);
-    }
-
-    return NULL;
 }
 
 static void InstallHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *origOut) {
@@ -2699,11 +2650,5 @@ static void AirImessage7IMInit(void) {
             }
         });
 
-        pthread_t tid;
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        pthread_create(&tid, &attr, DownlinkServerThread, NULL);
-        pthread_attr_destroy(&attr);
     }
 }

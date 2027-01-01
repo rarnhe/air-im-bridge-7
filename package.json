@@ -1,7 +1,7 @@
 {
   "name": "airimessage7",
   "version": "1.0.0",
-  "description": "Headless iOS 7 iPad Air iMessage activation bridge, bottom banner hijack, and sequential bulletin daemon",
+  "description": "Headless iOS 7 iPad Air iMessage activation bridge, local typing indicators and configuration conversations",
   "private": true,
   "type": "module",
   "engines": {
