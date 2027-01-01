@@ -5,9 +5,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>IM Bridge</string>
+	<string>AirImessage7</string>
 	<key>CFBundleExecutable</key>
-	<string>IMBridge</string>
+	<string>AirImessage7</string>
 	<key>CFBundleIconFiles</key>
 	<array>
 		<string>Icon-76.png</string>
@@ -45,11 +45,11 @@
 		</dict>
 	</dict>
 	<key>CFBundleIdentifier</key>
-	<string>com.local.imbridge</string>
+	<string>com.local.airimessage7</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>IMBridge</string>
+	<string>AirImessage7</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

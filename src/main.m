@@ -17,17 +17,17 @@
 
 extern char **environ;
 
-static NSString *const kDefaultBaseDirPath = @"/var/mobile/Library/IMBridge";
-static NSString *const kDaemonBinPath = @"/usr/local/bin/imbridged";
+static NSString *const kDefaultBaseDirPath = @"/var/mobile/Library/AirImessage7";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/airimessage7d";
 
-static const char *const kNotifyToggle = "com.local.imbridge.toggle";
-static const char *const kNotifyStart  = "com.local.imbridge.start";
-static const char *const kNotifyStop   = "com.local.imbridge.stop";
+static const char *const kNotifyToggle = "com.local.airimessage7.toggle";
+static const char *const kNotifyStart  = "com.local.airimessage7.start";
+static const char *const kNotifyStop   = "com.local.airimessage7.stop";
 
 static const uint16_t kDefaultDaemonPort = 8788;
 
 static NSString *BridgeBaseDir(void) {
-    const char *envDir = getenv("IMBRIDGE_DIR");
+    const char *envDir = getenv("AIRIMESSAGE7_DIR");
     if (envDir && envDir[0] != '\0') {
         NSString *custom = [NSString stringWithUTF8String:envDir];
         if (custom.length > 0) {
@@ -42,11 +42,11 @@ static NSString *StateFilePath(void) {
 }
 
 static NSString *DaemonPidFilePath(void) {
-    return [BridgeBaseDir() stringByAppendingPathComponent:@"imbridged.pid"];
+    return [BridgeBaseDir() stringByAppendingPathComponent:@"airimessage7d.pid"];
 }
 
 static uint16_t DaemonControlPort(void) {
-    const char *envPort = getenv("IMBRIDGE_PORT");
+    const char *envPort = getenv("AIRIMESSAGE7_PORT");
     if (envPort && envPort[0] != '\0') {
         long parsed = strtol(envPort, NULL, 10);
         if (parsed > 0 && parsed <= 65535) {
@@ -148,7 +148,7 @@ static void EnsureDaemonRunning(uint16_t port) {
     }
 
     NSString *bundledBin = [[[NSBundle mainBundle] bundlePath]
-        stringByAppendingPathComponent:@"daemon/imbridged"];
+        stringByAppendingPathComponent:@"daemon/airimessage7d"];
     const char *candidates[2] = {
         [kDaemonBinPath UTF8String],
         [bundledBin UTF8String]
@@ -222,10 +222,10 @@ static void SuspendAndScheduleExit(UIApplication *application, double delaySec) 
     });
 }
 
-@interface IMBridgeAppDelegate : UIResponder <UIApplicationDelegate>
+@interface AirImessage7AppDelegate : UIResponder <UIApplicationDelegate>
 @end
 
-@implementation IMBridgeAppDelegate
+@implementation AirImessage7AppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
     (void)launchOptions;
@@ -290,6 +290,6 @@ static void SuspendAndScheduleExit(UIApplication *application, double delaySec) 
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass([IMBridgeAppDelegate class]));
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass([AirImessage7AppDelegate class]));
     }
 }

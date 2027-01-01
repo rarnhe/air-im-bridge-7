@@ -9,30 +9,30 @@
 extern "C" {
 #endif
 
-#define MB_DEFAULT_BRIDGE_DIR              "/var/mobile/Library/IMBridge"
-#define MB_ENV_BRIDGE_DIR                  "IMBRIDGE_DIR"
+#define MB_DEFAULT_BRIDGE_DIR              "/var/mobile/Library/AirImessage7"
+#define MB_ENV_BRIDGE_DIR                  "AIRIMESSAGE7_DIR"
 #define MB_DEFAULT_APPS_DIR                "/Applications"
-#define MB_ENV_APPS_DIR                    "IMBRIDGE_APPS_DIR"
+#define MB_ENV_APPS_DIR                    "AIRIMESSAGE7_APPS_DIR"
 #define MB_DEFAULT_LISTEN_PORT             8788
-#define MB_ENV_LISTEN_PORT                 "IMBRIDGE_PORT"
+#define MB_ENV_LISTEN_PORT                 "AIRIMESSAGE7_PORT"
 #define MB_DEFAULT_INJECT_PORT             8789
-#define MB_ENV_INJECT_PORT                 "IMBRIDGE_INJECT_PORT"
+#define MB_ENV_INJECT_PORT                 "AIRIMESSAGE7_INJECT_PORT"
 #define MB_DEFAULT_NOTIFY_INTERVAL_MS      1300
-#define MB_ENV_NOTIFY_INTERVAL_MS          "IMBRIDGE_NOTIFY_INTERVAL_MS"
+#define MB_ENV_NOTIFY_INTERVAL_MS          "AIRIMESSAGE7_NOTIFY_INTERVAL_MS"
 
-#define MB_NOTIFY_START                    "com.local.imbridge.start"
-#define MB_NOTIFY_STOP                     "com.local.imbridge.stop"
-#define MB_NOTIFY_TOGGLE                   "com.local.imbridge.toggle"
-#define MB_NOTIFY_BANNER                   "com.local.imbridge.notify"
-#define MB_NOTIFY_STATE_SYNC               "com.local.imbridge.state"
+#define MB_NOTIFY_START                    "com.local.airimessage7.start"
+#define MB_NOTIFY_STOP                     "com.local.airimessage7.stop"
+#define MB_NOTIFY_TOGGLE                   "com.local.airimessage7.toggle"
+#define MB_NOTIFY_BANNER                   "com.local.airimessage7.notify"
+#define MB_NOTIFY_STATE_SYNC               "com.local.airimessage7.state"
 
-#define MB_PID_FILENAME                    "imbridged.pid"
+#define MB_PID_FILENAME                    "airimessage7d.pid"
 #define MB_STATE_FILENAME                  "state"
 #define MB_NOTIFY_PLIST_FILENAME           "notify.plist"
 #define MB_BANNER_JSON_FILE                "banner.json"
-#define MB_LOG_FILENAME                    "imbridged.log"
+#define MB_LOG_FILENAME                    "airimessage7d.log"
 
-#define MB_DEFAULT_BRIDGE_HANDLE           "imbridge@air"
+#define MB_DEFAULT_BRIDGE_HANDLE           "airimessage7@air"
 #define MB_DEFAULT_SMS_APP_ID              "com.apple.MobileSMS"
 #define MB_DEFAULT_PHOTOS_APP_ID           "com.apple.mobileslideshow"
 #define MB_BANNER_MAX_APPS                 32
@@ -194,7 +194,7 @@ void mb_release_pid_lock(int fd, const char *pid_path);
 int mb_read_state(const char *state_path);
 int mb_write_state(const char *state_path, int active);
 
-/* Unified imbridge@air recipient matching */
+/* Unified airimessage7@air recipient matching */
 int mb_is_bridge_recipient(const char *recipient, char *out_normalized, size_t out_cap);
 
 /* /Applications reverse scanner & bundle identifier registry */

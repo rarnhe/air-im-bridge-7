@@ -17,9 +17,9 @@
 #include "message_core.h"
 #include "richtext_core.h"
 
-static const char *kNotifyToggle = "com.local.imbridge.toggle";
-static const char *kNotifyStart  = "com.local.imbridge.start";
-static const char *kNotifyStop   = "com.local.imbridge.stop";
+static const char *kNotifyToggle = "com.local.airimessage7.toggle";
+static const char *kNotifyStart  = "com.local.airimessage7.start";
+static const char *kNotifyStop   = "com.local.airimessage7.stop";
 
 static BOOL gBridgeEnabled = NO;
 static int gToggleToken = NOTIFY_TOKEN_INVALID;
@@ -34,7 +34,7 @@ static unsigned char gLastChatStyle = 45; /* '-' for 1-on-1 iMessage */
 static void MsgHookLog(NSString *msg) {
     if (!msg) return;
     const char *dir = imb_get_bridge_dir();
-    NSString *logPath = [NSString stringWithFormat:@"%s/imbridged.log", dir];
+    NSString *logPath = [NSString stringWithFormat:@"%s/airimessage7d.log", dir];
     FILE *fp = fopen([logPath UTF8String], "a");
     if (!fp) return;
     time_t now = time(NULL);
@@ -43,7 +43,7 @@ static void MsgHookLog(NSString *msg) {
     char ts[32];
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
     NSString *proc = [[NSProcessInfo processInfo] processName] ?: @"unknown";
-    fprintf(fp, "%s [imbridge:MessageHook:%s] %s\n", ts, [proc UTF8String], [msg UTF8String] ?: "");
+    fprintf(fp, "%s [airimessage7:MessageHook:%s] %s\n", ts, [proc UTF8String], [msg UTF8String] ?: "");
     fclose(fp);
 }
 
@@ -75,7 +75,7 @@ static BOOL IsBridgeEnabledNow(void) {
     return gBridgeEnabled;
 }
 
-@interface NSObject (IMBridgePrivate)
+@interface NSObject (AirImessage7Private)
 - (NSString *)serviceName;
 - (id)service;
 - (NSString *)name;
@@ -857,7 +857,7 @@ static void hook_IMChat_sendMessage(id self, SEL _cmd, id message) {
 
 /* ==================== Stage 1C: Markdown & Lightweight HTML Bubble Rendering ==================== */
 
-static NSString *const kIMBridgeRenderedAttrKey = @"IMBridgeRichTextRendered";
+static NSString *const kAirImessage7RenderedAttrKey = @"AirImessage7RichTextRendered";
 
 static NSCache *GetRichTextCache(void) {
     static NSCache *cache = nil;
@@ -1113,7 +1113,7 @@ static NSAttributedString *RenderRichTextAttributedString(NSAttributedString *in
     if (!IsBridgeEnabledNow() || !gIsMobileSMS || ![input isKindOfClass:[NSAttributedString class]] || input.length == 0) {
         return input;
     }
-    if ([input attribute:kIMBridgeRenderedAttrKey atIndex:0 effectiveRange:NULL]) {
+    if ([input attribute:kAirImessage7RenderedAttrKey atIndex:0 effectiveRange:NULL]) {
         return input;
     }
     NSString *rawText = input.string;
@@ -1154,7 +1154,7 @@ static NSAttributedString *RenderRichTextAttributedString(NSAttributedString *in
     }
 
     NSMutableAttributedString *tagged = [[NSMutableAttributedString alloc] initWithAttributedString:rendered];
-    [tagged addAttribute:kIMBridgeRenderedAttrKey value:@YES range:NSMakeRange(0, tagged.length)];
+    [tagged addAttribute:kAirImessage7RenderedAttrKey value:@YES range:NSMakeRange(0, tagged.length)];
     NSAttributedString *finalCopy = [tagged copy];
     [GetRichTextCache() setObject:finalCopy forKey:cacheKey];
     return finalCopy;
@@ -1208,7 +1208,7 @@ static void EnsureTextBalloonViewRendered(id balloon) {
     SEL setSel = @selector(setAttributedText:);
     if (![balloon respondsToSelector:getSel] || ![balloon respondsToSelector:setSel]) return;
     NSAttributedString *cur = ((id (*)(id, SEL))[balloon methodForSelector:getSel])(balloon, getSel);
-    if ([cur isKindOfClass:[NSAttributedString class]] && ![cur attribute:kIMBridgeRenderedAttrKey atIndex:0 effectiveRange:NULL]) {
+    if ([cur isKindOfClass:[NSAttributedString class]] && ![cur attribute:kAirImessage7RenderedAttrKey atIndex:0 effectiveRange:NULL]) {
         NSAttributedString *rendered = RenderRichTextAttributedString(cur, IsBalloonViewOutgoing(balloon));
         if (rendered && rendered != cur) {
             ((void (*)(id, SEL, id))[balloon methodForSelector:setSel])(balloon, setSel, rendered);
@@ -2351,7 +2351,7 @@ static void InstallClassHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *orig
 }
 
 __attribute__((constructor))
-static void IMBridgeIMInit(void) {
+static void AirImessage7IMInit(void) {
     NSString *procName = [[NSProcessInfo processInfo] processName] ?: @"";
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier] ?: @"";
     BOOL isMobileSMS = ([bundleId isEqualToString:@"com.apple.MobileSMS"] ||

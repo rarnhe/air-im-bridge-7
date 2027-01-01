@@ -24,9 +24,9 @@ static const char kEmbeddedInfoPlist[] =
     "<plist version=\"1.0\">\n"
     "<dict>\n"
     "  <key>CFBundleIdentifier</key>\n"
-    "  <string>com.local.imbridged</string>\n"
+    "  <string>com.airimessage7.daemon</string>\n"
     "  <key>CFBundleName</key>\n"
-    "  <string>imbridged</string>\n"
+    "  <string>airimessage7d</string>\n"
     "  <key>CFBundleVersion</key>\n"
     "  <string>1.0.0</string>\n"
     "</dict>\n"
@@ -65,7 +65,7 @@ static void AppendLogC(const char *msg) {
              (int)(tv.tv_usec / 1000));
 
     char line[1200];
-    int lineLen = snprintf(line, sizeof(line), "[%s] [imbridged] %s\n", tsBuf, msg);
+    int lineLen = snprintf(line, sizeof(line), "[%s] [airimessage7d] %s\n", tsBuf, msg);
     if (lineLen <= 0) return;
     if ((size_t)lineLen >= sizeof(line)) {
         lineLen = (int)(sizeof(line) - 1);
@@ -360,8 +360,8 @@ static void BridgeLogCallback(const char *line, void *userdata) {
         _stopToken = NOTIFY_TOKEN_INVALID;
         _stateSyncToken = NOTIFY_TOKEN_INVALID;
         _activeConnections = [[NSMutableSet alloc] init];
-        _serverQueue = dispatch_queue_create("com.local.imbridge.server", DISPATCH_QUEUE_SERIAL);
-        _notifyQueue = dispatch_queue_create("com.local.imbridge.notify", DISPATCH_QUEUE_SERIAL);
+        _serverQueue = dispatch_queue_create("com.local.airimessage7.server", DISPATCH_QUEUE_SERIAL);
+        _notifyQueue = dispatch_queue_create("com.local.airimessage7.notify", DISPATCH_QUEUE_SERIAL);
     }
     return self;
 }
@@ -774,7 +774,7 @@ static void BridgeLogCallback(const char *line, void *userdata) {
 
     int lockFD = -1;
     if (mb_acquire_pid_lock(self->_core.pid_path, &lockFD) != 0) {
-        AppendLogNS([NSString stringWithFormat:@"Another imbridged instance holds %@ (err=%@); exiting",
+        AppendLogNS([NSString stringWithFormat:@"Another airimessage7d instance holds %@ (err=%@); exiting",
                      NSUTF8Str(self->_core.pid_path), NSUTF8Str(strerror(errno))]);
         mb_daemon_ctx_shutdown(&self->_core);
         return NO;
@@ -804,14 +804,14 @@ static void BridgeLogCallback(const char *line, void *userdata) {
 
     [self registerDarwinNotifications];
 
-    AppendLogNS([NSString stringWithFormat:@"imbridged initialized (pid=%d, uid=%d, dir=%@, state=%d, apps=%lu)",
+    AppendLogNS([NSString stringWithFormat:@"airimessage7d initialized (pid=%d, uid=%d, dir=%@, state=%d, apps=%lu)",
                  (int)getpid(), (int)getuid(), NSUTF8Str(cfg->bridge_dir), mb_daemon_is_active(&self->_core),
                  (unsigned long)self->_core.app_registry.count]);
     return YES;
 }
 
 - (void)shutdown {
-    AppendLogC("Shutting down imbridged");
+    AppendLogC("Shutting down airimessage7d");
 
     if (self.toggleToken != NOTIFY_TOKEN_INVALID) {
         notify_cancel(self.toggleToken);

@@ -158,7 +158,7 @@ for req_cmd in make zip dpkg-deb; do
 done
 
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist}"
-BUILD_ROOT="$(mktemp -d /tmp/imbridge-build.XXXXXX)"
+BUILD_ROOT="$(mktemp -d /tmp/airimessage7-build.XXXXXX)"
 trap 'rm -rf "${BUILD_ROOT}"' EXIT
 
 STAGE_SRC="${BUILD_ROOT}/src"
@@ -166,13 +166,14 @@ mkdir -p "${STAGE_SRC}" "${OUT_DIR}"
 
 # Copy src/ to out-of-tree build directory so workspace src/ never gets nested .theos/ or obj/ dirs
 cp -a "${REPO_ROOT}/src/." "${STAGE_SRC}/"
+cp -a "${REPO_ROOT}/Resources" "${STAGE_SRC}/Resources"
 
 # Strip any CRLF line endings from Windows checkouts inside the sandbox only
 find "${STAGE_SRC}" -type f \( -name "Makefile" -o -name "*.mk" -o -name "*.m" -o -name "*.h" -o -name "*.c" -o -name "*.plist" -o -name "control" -o -name "*.sh" \) -exec sed -i 's/\r$//' {} +
 
 echo "==> Building iOS 7.0 arm64 targets via Theos (THEOS=${THEOS})..."
 make -C "${STAGE_SRC}" stage \
-    IMBRIDGE_IN_SANDBOX=1 \
+    AIRIMESSAGE7_IN_SANDBOX=1 \
     THEOS="${THEOS}" \
     MESSAGES=yes
 
@@ -182,20 +183,20 @@ if [[ ! -d "${THEOS_STAGE}" ]]; then
     exit 1
 fi
 
-# 1. Package headless .ipa (Payload/IMBridge.app/)
+# 1. Package headless .ipa (Payload/AirImessage7.app/)
 IPA_WORK="${BUILD_ROOT}/ipa_work"
 mkdir -p "${IPA_WORK}/Payload"
-if [[ ! -d "${THEOS_STAGE}/Applications/IMBridge.app" ]]; then
-    echo "ERROR: IMBridge.app missing from staging directory" >&2
+if [[ ! -d "${THEOS_STAGE}/Applications/AirImessage7.app" ]]; then
+    echo "ERROR: AirImessage7.app missing from staging directory" >&2
     exit 1
 fi
 
-cp -a "${THEOS_STAGE}/Applications/IMBridge.app" "${IPA_WORK}/Payload/IMBridge.app"
+cp -a "${THEOS_STAGE}/Applications/AirImessage7.app" "${IPA_WORK}/Payload/AirImessage7.app"
 # Ensure all Resources (Info.plist, Icon-*.png, Icon-On-*.png) are present in the app bundle
-cp -a "${STAGE_SRC}/Resources/." "${IPA_WORK}/Payload/IMBridge.app/"
-chmod 0755 "${IPA_WORK}/Payload/IMBridge.app/IMBridge"
+cp -a "${STAGE_SRC}/Resources/." "${IPA_WORK}/Payload/AirImessage7.app/"
+chmod 0755 "${IPA_WORK}/Payload/AirImessage7.app/AirImessage7"
 
-IPA_PATH="${OUT_DIR}/IMBridge.ipa"
+IPA_PATH="${OUT_DIR}/AirImessage7.ipa"
 rm -f "${IPA_PATH}"
 (
     cd "${IPA_WORK}"
@@ -212,14 +213,14 @@ rm -rf "${DEB_WORK}/Applications"
 
 # Normalize permissions inside deb staging root
 find "${DEB_WORK}" -type d -exec chmod 0755 {} +
-chmod 0755 "${DEB_WORK}/usr/local/bin/imbridged"
-chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib"
-chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.plist"
-chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib"
-chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.plist"
-chmod 0755 "${DEB_WORK}/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/IMBridgeBulletin"
-chmod 0644 "${DEB_WORK}/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/Info.plist"
-chmod 0644 "${DEB_WORK}/Library/LaunchDaemons/com.local.imbridged.plist"
+chmod 0755 "${DEB_WORK}/usr/local/bin/airimessage7d"
+chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib"
+chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist"
+chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib"
+chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.plist"
+chmod 0755 "${DEB_WORK}/System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/AirImessage7Bulletin"
+chmod 0644 "${DEB_WORK}/System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/Info.plist"
+chmod 0644 "${DEB_WORK}/Library/LaunchDaemons/com.airimessage7.daemon.plist"
 
 INSTALLED_SIZE="$(du --exclude=DEBIAN -ks "${DEB_WORK}" | cut -f1)"
 cp -f "${STAGE_SRC}/control" "${DEB_WORK}/DEBIAN/control"
@@ -243,20 +244,20 @@ rm -f \
     /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist
 rm -rf /System/Library/BulletinBoardPlugins/MessageBulletin.bundle
 
-mkdir -p /var/mobile/Library/IMBridge
-if [ ! -f /var/mobile/Library/IMBridge/state ] && [ -f /var/mobile/MessageBridge/.state ]; then
-    cp -f /var/mobile/MessageBridge/.state /var/mobile/Library/IMBridge/state 2>/dev/null || true
+mkdir -p /var/mobile/Library/AirImessage7
+if [ ! -f /var/mobile/Library/AirImessage7/state ] && [ -f /var/mobile/MessageBridge/.state ]; then
+    cp -f /var/mobile/MessageBridge/.state /var/mobile/Library/AirImessage7/state 2>/dev/null || true
 fi
-if [ ! -f /var/mobile/Library/IMBridge/state ]; then
-    printf "0" > /var/mobile/Library/IMBridge/state
+if [ ! -f /var/mobile/Library/AirImessage7/state ]; then
+    printf "0" > /var/mobile/Library/AirImessage7/state
 fi
-if [ -f /var/mobile/Library/IMBridge/banner.plist ]; then
-    mv -f /var/mobile/Library/IMBridge/banner.plist /var/mobile/Library/IMBridge/banner.plist.bak 2>/dev/null || true
+if [ -f /var/mobile/Library/AirImessage7/banner.plist ]; then
+    mv -f /var/mobile/Library/AirImessage7/banner.plist /var/mobile/Library/AirImessage7/banner.plist.bak 2>/dev/null || true
 fi
 rm -rf /var/mobile/MessageBridge
 
-if [ ! -f /var/mobile/Library/IMBridge/banner.json ]; then
-    cat > /var/mobile/Library/IMBridge/banner.json <<'JSON_EOF'
+if [ ! -f /var/mobile/Library/AirImessage7/banner.json ]; then
+    cat > /var/mobile/Library/AirImessage7/banner.json <<'JSON_EOF'
 {
   "banner": {
     "top_offset_ratio": 0.9,
@@ -275,30 +276,30 @@ if [ ! -f /var/mobile/Library/IMBridge/banner.json ]; then
 JSON_EOF
 fi
 
-chown -R mobile:mobile /var/mobile/Library/IMBridge 2>/dev/null || true
-chmod 0755 /var/mobile/Library/IMBridge 2>/dev/null || true
-chmod 0644 /var/mobile/Library/IMBridge/state /var/mobile/Library/IMBridge/banner.json 2>/dev/null || true
+chown -R mobile:mobile /var/mobile/Library/AirImessage7 2>/dev/null || true
+chmod 0755 /var/mobile/Library/AirImessage7 2>/dev/null || true
+chmod 0644 /var/mobile/Library/AirImessage7/state /var/mobile/Library/AirImessage7/banner.json 2>/dev/null || true
 chown root:wheel \
-    /Library/LaunchDaemons/com.local.imbridged.plist \
-    /usr/local/bin/imbridged \
-    /Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.plist \
-    /Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.plist 2>/dev/null || true
-chown -R root:wheel /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle 2>/dev/null || true
+    /Library/LaunchDaemons/com.airimessage7.daemon.plist \
+    /usr/local/bin/airimessage7d \
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist \
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.plist 2>/dev/null || true
+chown -R root:wheel /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle 2>/dev/null || true
 chmod 0644 \
-    /Library/LaunchDaemons/com.local.imbridged.plist \
-    /Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.plist \
-    /Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.plist \
-    /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/Info.plist 2>/dev/null || true
+    /Library/LaunchDaemons/com.airimessage7.daemon.plist \
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.plist \
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.plist \
+    /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/Info.plist 2>/dev/null || true
 chmod 0755 \
-    /usr/local/bin/imbridged \
-    /Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib \
-    /Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib \
-    /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle \
-    /System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/IMBridgeBulletin 2>/dev/null || true
-launchctl unload /Library/LaunchDaemons/com.local.imbridged.plist 2>/dev/null || true
-launchctl load -w /Library/LaunchDaemons/com.local.imbridged.plist 2>/dev/null || true
+    /usr/local/bin/airimessage7d \
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib \
+    /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle \
+    /System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/AirImessage7Bulletin 2>/dev/null || true
+launchctl unload /Library/LaunchDaemons/com.airimessage7.daemon.plist 2>/dev/null || true
+launchctl load -w /Library/LaunchDaemons/com.airimessage7.daemon.plist 2>/dev/null || true
 killall -9 imagent 2>/dev/null || true
 killall -9 MobileSMS 2>/dev/null || true
 if [ -z "${CYDIA:-}" ]; then
@@ -312,7 +313,7 @@ cat > "${DEB_WORK}/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-launchctl unload /Library/LaunchDaemons/com.local.imbridged.plist 2>/dev/null || true
+launchctl unload /Library/LaunchDaemons/com.airimessage7.daemon.plist 2>/dev/null || true
 exit 0
 EOF
 chmod 0755 "${DEB_WORK}/DEBIAN/prerm"
@@ -333,4 +334,5 @@ fi
 echo "==> Built DEB: ${DEB_PATH}"
 
 cp -f "${REPO_ROOT}/scripts/install-ipa-deb.ts" "${OUT_DIR}/install-ipa-deb.ts"
+cp -f "${REPO_ROOT}/scripts/uninstall-ipa-deb.ts" "${OUT_DIR}/uninstall-ipa-deb.ts"
 echo "==> Copied USB installer: ${OUT_DIR}/install-ipa-deb.ts"

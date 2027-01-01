@@ -1,5 +1,5 @@
-#ifndef IMBRIDGE_RICHTEXT_CORE_H
-#define IMBRIDGE_RICHTEXT_CORE_H
+#ifndef AIRIMESSAGE7_RICHTEXT_CORE_H
+#define AIRIMESSAGE7_RICHTEXT_CORE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -66,4 +66,4 @@ void imb_md_doc_free(imb_md_doc_t *doc);
 }
 #endif
 
-#endif /* IMBRIDGE_RICHTEXT_CORE_H */
+#endif /* AIRIMESSAGE7_RICHTEXT_CORE_H */

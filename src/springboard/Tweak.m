@@ -27,20 +27,20 @@
 
 extern char **environ;
 
-static NSString *const kBridgeBundleID = @"com.local.imbridge";
-static NSString *const kBridgeBulletinSectionID = @"com.local.imbridge.bulletin";
-static NSString *const kAppBundlePath = @"/Applications/IMBridge.app";
-static NSString *const kDefaultBridgeDir = @"/var/mobile/Library/IMBridge";
-static NSString *const kDaemonBinPath = @"/usr/local/bin/imbridged";
-static NSString *const kFallbackDaemonBinPath = @"/Applications/IMBridge.app/daemon/imbridged";
+static NSString *const kBridgeBundleID = @"com.local.airimessage7";
+static NSString *const kBridgeBulletinSectionID = @"com.local.airimessage7.bulletin";
+static NSString *const kAppBundlePath = @"/Applications/AirImessage7.app";
+static NSString *const kDefaultBridgeDir = @"/var/mobile/Library/AirImessage7";
+static NSString *const kDaemonBinPath = @"/usr/local/bin/airimessage7d";
+static NSString *const kFallbackDaemonBinPath = @"/Applications/AirImessage7.app/daemon/airimessage7d";
 
-static const char *kNotifyToggle = "com.local.imbridge.toggle";
-static const char *kNotifyStart = "com.local.imbridge.start";
-static const char *kNotifyStop = "com.local.imbridge.stop";
-static const char *kNotifyStateSync = "com.local.imbridge.state";
-static const char *kNotifyTweakActive = "com.local.imbridge.tweak";
-static const char *kNotifyBulletinSignal = "com.local.imbridge.notify";
-static const char *kNotifyBBPluginActive = "com.local.imbridge.bbplugin";
+static const char *kNotifyToggle = "com.local.airimessage7.toggle";
+static const char *kNotifyStart = "com.local.airimessage7.start";
+static const char *kNotifyStop = "com.local.airimessage7.stop";
+static const char *kNotifyStateSync = "com.local.airimessage7.state";
+static const char *kNotifyTweakActive = "com.local.airimessage7.tweak";
+static const char *kNotifyBulletinSignal = "com.local.airimessage7.notify";
+static const char *kNotifyBBPluginActive = "com.local.airimessage7.bbplugin";
 
 static int gToggleToken = NOTIFY_TOKEN_INVALID;
 static int gStateSyncToken = NOTIFY_TOKEN_INVALID;
@@ -138,7 +138,7 @@ static uint64_t CurrentTimeMs(void) {
 }
 
 static NSString *GetBridgeDirPath(void) {
-    const char *env = getenv("IMBRIDGE_DIR");
+    const char *env = getenv("AIRIMESSAGE7_DIR");
     if (env && env[0] != '\0') {
         NSString *p = [NSString stringWithUTF8String:env];
         if (p.length > 0) return p;
@@ -155,11 +155,11 @@ static NSString *GetNotifyPlistPath(void) {
 }
 
 static NSString *GetDaemonLogPath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@"imbridged.log"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"airimessage7d.log"];
 }
 
 static NSString *GetDaemonPidPath(void) {
-    return [GetBridgeDirPath() stringByAppendingPathComponent:@"imbridged.pid"];
+    return [GetBridgeDirPath() stringByAppendingPathComponent:@"airimessage7d.pid"];
 }
 
 static NSString *GetBannerJsonPath(void) {
@@ -406,7 +406,7 @@ static BOOL IsBannerViewMatchingApp(UIView *view) {
 }
 
 static uint16_t GetDaemonPort(void) {
-    const char *env = getenv("IMBRIDGE_PORT");
+    const char *env = getenv("AIRIMESSAGE7_PORT");
     if (env && env[0] != '\0') {
         long v = strtol(env, NULL, 10);
         if (v > 0 && v <= 65535) return (uint16_t)v;
@@ -423,7 +423,7 @@ static void TweakAppendLog(NSString *msg) {
     localtime_r(&now, &tmBuf);
     char ts[32];
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmBuf);
-    fprintf(fp, "%s [imbridge:SpringBoard] %s\n", ts, [msg UTF8String] ?: "");
+    fprintf(fp, "%s [airimessage7:SpringBoard] %s\n", ts, [msg UTF8String] ?: "");
     fclose(fp);
 }
 
@@ -746,7 +746,7 @@ static void EnsureDaemonRunning(void) {
 /* ==================== Sequential Queue & Direct Bulletin Delivery ==================== */
 
 static void PresentSystemBannerDirect(NSString *title, NSString *message) {
-    NSString *safeTitle = (title && title.length > 0) ? title : @"imbridge@air";
+    NSString *safeTitle = (title && title.length > 0) ? title : @"airimessage7@air";
     NSString *safeMsg = (message && message.length > 0) ? message : @"";
     if (safeMsg.length == 0) return;
 
@@ -775,7 +775,7 @@ static void PresentSystemBannerDirect(NSString *title, NSString *message) {
             SEL setSoundSel = NSSelectorFromString(@"setSound:");
 
             NSDate *now = [NSDate date];
-            NSString *uniqueId = [NSString stringWithFormat:@"com.local.imbridge.%llu.%u",
+            NSString *uniqueId = [NSString stringWithFormat:@"com.local.airimessage7.%llu.%u",
                                   (unsigned long long)([now timeIntervalSince1970] * 1000.0),
                                   (unsigned)arc4random()];
 
@@ -906,7 +906,7 @@ static void PumpNextQueuedBanner(void) {
     uint64_t now = CurrentTimeMs();
     imb_banner_item_t nextItem;
     if (imb_banner_queue_on_ready_to_present(&gBannerQueue, now, &nextItem)) {
-        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"imbridge@air";
+        NSString *title = [NSString stringWithUTF8String:nextItem.title] ?: @"airimessage7@air";
         NSString *msg = [NSString stringWithUTF8String:nextItem.message] ?: @"";
         TweakAppendLog([NSString stringWithFormat:@"Presenting queued bottom banner: %@", msg]);
         PresentSystemBannerDirect(title, msg);
@@ -924,7 +924,7 @@ static void PumpNextQueuedBanner(void) {
 
 static void EnqueueSequentialMessages(NSString *title, NSArray *messages, double intervalMs) {
     if (!messages || messages.count == 0) return;
-    const char *cTitle = [title UTF8String] ?: "imbridge@air";
+    const char *cTitle = [title UTF8String] ?: "airimessage7@air";
     for (id obj in messages) {
         if (![obj isKindOfClass:[NSString class]]) continue;
         NSString *s = (NSString *)obj;
@@ -2378,26 +2378,26 @@ static void EnsureBulletinDataProviderRegistered(void) {
     gDidAttemptManualBBReg = YES;
 
     if (!gRegisteredDataProvider) {
-        NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle";
+        NSString *bundlePath = @"/System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle";
         NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
         if (!bundle) {
-            TweakAppendLog(@"IMBridgeBulletin.bundle not found on disk");
+            TweakAppendLog(@"AirImessage7Bulletin.bundle not found on disk");
             return;
         }
         NSError *loadErr = nil;
         if (![bundle isLoaded] && ![bundle loadAndReturnError:&loadErr]) {
-            TweakAppendLog([NSString stringWithFormat:@"Failed to load IMBridgeBulletin.bundle: %@",
+            TweakAppendLog([NSString stringWithFormat:@"Failed to load AirImessage7Bulletin.bundle: %@",
                             loadErr.localizedDescription ?: @"unknown"]);
             return;
         }
-        Class dpClass = objc_getClass("IMBridgeBulletinDataProvider");
+        Class dpClass = objc_getClass("AirImessage7BulletinDataProvider");
         if (!dpClass) {
-            TweakAppendLog(@"IMBridgeBulletinDataProvider class missing after bundle load");
+            TweakAppendLog(@"AirImessage7BulletinDataProvider class missing after bundle load");
             return;
         }
         gRegisteredDataProvider = [[dpClass alloc] init];
         if (!gRegisteredDataProvider) {
-            TweakAppendLog(@"Failed to instantiate IMBridgeBulletinDataProvider");
+            TweakAppendLog(@"Failed to instantiate AirImessage7BulletinDataProvider");
             return;
         }
     }
@@ -2408,13 +2408,13 @@ static void EnsureBulletinDataProviderRegistered(void) {
         if ([gBBLocalStore respondsToSelector:addMigSel]) {
             ((void (*)(id, SEL, id, BOOL))[gBBLocalStore methodForSelector:addMigSel])(
                 gBBLocalStore, addMigSel, gRegisteredDataProvider, NO);
-            TweakAppendLog(@"Registered IMBridgeBulletinDataProvider via BBLocalDataProviderStore");
+            TweakAppendLog(@"Registered AirImessage7BulletinDataProvider via BBLocalDataProviderStore");
             return;
         }
         if ([gBBLocalStore respondsToSelector:addSel]) {
             ((void (*)(id, SEL, id))[gBBLocalStore methodForSelector:addSel])(
                 gBBLocalStore, addSel, gRegisteredDataProvider);
-            TweakAppendLog(@"Registered IMBridgeBulletinDataProvider via BBLocalDataProviderStore (addDataProvider:)");
+            TweakAppendLog(@"Registered AirImessage7BulletinDataProvider via BBLocalDataProviderStore (addDataProvider:)");
             return;
         }
     }
@@ -2427,7 +2427,7 @@ static void EnsureBulletinDataProviderRegistered(void) {
             void (^regBlock)(void) = ^{
                 ((void (*)(id, SEL, id, BOOL))[gBBServer methodForSelector:addSrvSel])(
                     gBBServer, addSrvSel, gRegisteredDataProvider, YES);
-                TweakAppendLog(@"Registered IMBridgeBulletinDataProvider via BBServer");
+                TweakAppendLog(@"Registered AirImessage7BulletinDataProvider via BBServer");
             };
             if (bbQueue) dispatch_async(bbQueue, regBlock);
             else regBlock();
@@ -2474,7 +2474,7 @@ static void InstallHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *origOut) 
 }
 
 __attribute__((constructor))
-static void IMBridgeSpringBoardInit(void) {
+static void AirImessage7SpringBoardInit(void) {
     NSString *bundleId = [[NSBundle mainBundle] bundleIdentifier];
     if (!bundleId || ![bundleId isEqualToString:@"com.apple.springboard"]) {
         return;
@@ -2514,7 +2514,7 @@ static void IMBridgeSpringBoardInit(void) {
         unlink([plistPath UTF8String]);
         if (!payload || ![payload isKindOfClass:[NSDictionary class]]) return;
 
-        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"imbridge@air";
+        NSString *title = [payload[@"title"] isKindOfClass:[NSString class]] ? payload[@"title"] : @"airimessage7@air";
         double intervalMs = [payload[@"interval_ms"] respondsToSelector:@selector(doubleValue)]
             ? [payload[@"interval_ms"] doubleValue] : 1200.0;
 

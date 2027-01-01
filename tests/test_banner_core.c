@@ -116,13 +116,13 @@ static void test_sequential_queue(void) {
     assert(imb_banner_queue_init(&q) == true);
 
     const char *seq[3] = {"alpha", "beta", "gamma"};
-    int added = imb_banner_queue_enqueue_sequence(&q, "imbridge@air", seq, 3, 1200.0);
+    int added = imb_banner_queue_enqueue_sequence(&q, "airimessage7@air", seq, 3, 1200.0);
     assert(added == 3);
     assert(imb_banner_queue_pending_count(&q) == 3);
 
     imb_banner_item_t item;
     assert(imb_banner_queue_on_ready_to_present(&q, 1000, &item) == true);
-    assert(strcmp(item.title, "imbridge@air") == 0);
+    assert(strcmp(item.title, "airimessage7@air") == 0);
     assert(strcmp(item.message, "alpha") == 0);
     assert(q.is_presenting == true);
     assert(imb_banner_queue_pending_count(&q) == 2);

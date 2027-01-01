@@ -1,5 +1,5 @@
-#ifndef IMBRIDGE_MESSAGE_CORE_H
-#define IMBRIDGE_MESSAGE_CORE_H
+#ifndef AIRIMESSAGE7_MESSAGE_CORE_H
+#define AIRIMESSAGE7_MESSAGE_CORE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -9,9 +9,9 @@
 extern "C" {
 #endif
 
-#define IMB_APP_BUNDLE_ID "com.local.imbridge"
-#define IMB_DEFAULT_BRIDGE_HANDLE "imbridge@air"
-#define IMB_DEFAULT_BRIDGE_DIR "/var/mobile/Library/IMBridge"
+#define IMB_APP_BUNDLE_ID "com.local.airimessage7"
+#define IMB_DEFAULT_BRIDGE_HANDLE "airimessage7@air"
+#define IMB_DEFAULT_BRIDGE_DIR "/var/mobile/Library/AirImessage7"
 #define IMB_DEFAULT_DAEMON_PORT 8788
 #define IMB_DEFAULT_INJECT_PORT 8789
 
@@ -63,7 +63,7 @@ void imb_eval_account_state(const imb_account_raw_state_t *raw, imb_account_effe
 bool imb_should_spoof_capability(bool bridge_enabled, const char *capability_name);
 bool imb_is_imessage_service_name(const char *service_name);
 
-/* Stage 2: Outgoing imbridge routing & uplink serialization */
+/* Stage 2: Outgoing airimessage7 routing & uplink serialization */
 bool imb_is_bridge_handle(const char *handle);
 bool imb_is_local_virtual_handle(const char *handle);
 bool imb_should_intercept_outgoing(bool bridge_enabled,
@@ -106,4 +106,4 @@ void imb_generate_uuid_v4(char *out_buf, size_t out_cap);
 }
 #endif
 
-#endif /* IMBRIDGE_MESSAGE_CORE_H */
+#endif /* AIRIMESSAGE7_MESSAGE_CORE_H */

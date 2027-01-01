@@ -1,6 +1,6 @@
 CC ?= gcc
 CFLAGS := -std=c99 -Wall -Wextra -Werror -O2
-OUT_DIR := /tmp/imbridge_tests
+OUT_DIR := /tmp/airimessage7_tests
 
 .PHONY: all test clean
 

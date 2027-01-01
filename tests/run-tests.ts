@@ -85,7 +85,7 @@ function runOnWindows(conventionsOnly: boolean): number {
     'NODE_BIN="$(command -v node || true)"',
     'if [ -z "${NODE_BIN}" ]; then',
     '  echo "WARNING: node not installed inside WSL; C tests will run via Makefile and conventions already passed on Windows host." >&2',
-    '  TMP_TEST_DIR="/tmp/imbridge_tests"',
+    '  TMP_TEST_DIR="/tmp/airimessage7_tests"',
     '  mkdir -p "${TMP_TEST_DIR}"',
     '  "${CC_BIN}" -std=c99 -Wall -Wextra -Werror -O2 -I"${REPO_ROOT}/src/imessage" "${REPO_ROOT}/src/imessage/message_core.c" "${REPO_ROOT}/tests/test_message_core.c" -o "${TMP_TEST_DIR}/test_message_core"',
     '  "${CC_BIN}" -std=c99 -Wall -Wextra -Werror -O2 -I"${REPO_ROOT}/src/imessage" "${REPO_ROOT}/src/imessage/richtext_core.c" "${REPO_ROOT}/tests/test_richtext_core.c" -o "${TMP_TEST_DIR}/test_richtext_core"',

@@ -25,7 +25,7 @@ static void test_detect_kind(void) {
     assert(imb_richtext_detect_kind("```json\n{\"a\":1}\n```") == IMB_RICHTEXT_MARKDOWN);
     assert(imb_richtext_detect_kind("hello **world**") == IMB_RICHTEXT_MARKDOWN);
     assert(imb_richtext_detect_kind("hello *world*") == IMB_RICHTEXT_MARKDOWN);
-    assert(imb_richtext_detect_kind("run `imbridged`") == IMB_RICHTEXT_MARKDOWN);
+    assert(imb_richtext_detect_kind("run `airimessage7d`") == IMB_RICHTEXT_MARKDOWN);
     assert(imb_richtext_detect_kind("see [Apple](https://apple.com)") == IMB_RICHTEXT_MARKDOWN);
 
     /* Lightweight HTML detection */

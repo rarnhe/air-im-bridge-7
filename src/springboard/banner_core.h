@@ -1,5 +1,5 @@
-#ifndef IMBRIDGE_BANNER_CORE_H
-#define IMBRIDGE_BANNER_CORE_H
+#ifndef AIRIMESSAGE7_BANNER_CORE_H
+#define AIRIMESSAGE7_BANNER_CORE_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -172,4 +172,4 @@ bool imb_should_suppress_imessage_alert(const char *header, const char *message)
 }
 #endif
 
-#endif /* IMBRIDGE_BANNER_CORE_H */
+#endif /* AIRIMESSAGE7_BANNER_CORE_H */

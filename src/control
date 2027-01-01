@@ -1,11 +1,11 @@
-Package: com.local.imbridge
-Name: IMBridge
+Package: com.local.airimessage7
+Name: AirImessage7
 Depends: mobilesubstrate
 Conflicts: com.local.imagentbridge
 Replaces: com.local.imagentbridge
 Version: 1.0.0
 Architecture: iphoneos-arm
 Description: Headless iOS 7 iPad Air iMessage activation bridge, bottom banner hijack, and sequential bulletin daemon.
-Maintainer: IMBridge
-Author: IMBridge
+Maintainer: AirImessage7
+Author: AirImessage7
 Section: Tweaks

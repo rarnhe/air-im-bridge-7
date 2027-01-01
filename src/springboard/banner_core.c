@@ -382,7 +382,7 @@ bool imb_banner_queue_enqueue(imb_banner_queue_t *q,
     }
     imb_banner_item_t *slot = &q->items[q->tail];
     memset(slot, 0, sizeof(*slot));
-    const char *safe_title = (title && title[0] != '\0') ? title : "imbridge@air";
+    const char *safe_title = (title && title[0] != '\0') ? title : "airimessage7@air";
     snprintf(slot->title, sizeof(slot->title), "%s", safe_title);
     snprintf(slot->message, sizeof(slot->message), "%s", message);
     slot->delay_ms = (delay_ms >= 0.0) ? delay_ms : 0.0;

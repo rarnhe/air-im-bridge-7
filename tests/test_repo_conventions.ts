@@ -259,47 +259,56 @@ function assertZeroPythonTooling(): void {
 }
 
 function assertPlistsValid(): void {
-  const msgPlist = readPlist('src/imessage/IMBridgeIM.plist');
-  const flt = asDict(msgPlist.Filter, 'IMBridgeIM.plist Filter');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'IMBridgeIM.plist must filter MobileSMS');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'IMBridgeIM.plist must filter imagent');
-  assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'IMBridgeIM.plist must filter com.apple.MobileSMS');
+  const msgPlist = readPlist('src/imessage/AirImessage7IM.plist');
+  const flt = asDict(msgPlist.Filter, 'AirImessage7IM.plist Filter');
+  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'AirImessage7IM.plist must filter MobileSMS');
+  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'AirImessage7IM.plist must filter imagent');
+  assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'AirImessage7IM.plist must filter com.apple.MobileSMS');
 
-  const tweakPlist = readPlist('src/springboard/IMBridgeSpringBoard.plist');
-  const tweakFilter = asDict(tweakPlist.Filter, 'IMBridgeSpringBoard.plist Filter');
+  const tweakPlist = readPlist('src/springboard/AirImessage7SpringBoard.plist');
+  const tweakFilter = asDict(tweakPlist.Filter, 'AirImessage7SpringBoard.plist Filter');
   assert.ok(Array.isArray(tweakFilter.Bundles) && tweakFilter.Bundles.includes('com.apple.springboard'));
 
   const bbPlist = readPlist('src/bulletin/Info.plist');
-  assert.equal(bbPlist.CFBundleIdentifier, 'com.local.imbridge.bulletin');
-  assert.equal(bbPlist.NSPrincipalClass, 'IMBridgeBulletinDataProvider');
-  assert.equal(bbPlist.CFBundleExecutable, 'IMBridgeBulletin');
+  assert.equal(bbPlist.CFBundleIdentifier, 'com.local.airimessage7.bulletin');
+  assert.equal(bbPlist.NSPrincipalClass, 'AirImessage7BulletinDataProvider');
+  assert.equal(bbPlist.CFBundleExecutable, 'AirImessage7Bulletin');
 
-  const appPlist = readPlist('src/Resources/Info.plist');
-  assert.equal(appPlist.CFBundleIdentifier, 'com.local.imbridge');
-  assert.equal(appPlist.CFBundleDisplayName, 'IM Bridge');
-  assert.equal(appPlist.CFBundleExecutable, 'IMBridge');
+  const appPlist = readPlist('Resources/Info.plist');
+  const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "app.manifest.json"), "utf8"));
+  assert.equal(manifest.name, appPlist.CFBundleExecutable);
+  assert.equal(manifest.displayName, appPlist.CFBundleDisplayName);
+  assert.equal(manifest.bundleId, appPlist.CFBundleIdentifier);
+  assert.equal(manifest.minIosVersion, appPlist.MinimumOSVersion);
+  assert.equal(manifest.tweakName, "AirImessage7IM");
+  assert.ok(!fs.existsSync(path.join(SRC_DIR, "Resources")));
+  assert.equal(appPlist.CFBundleIdentifier, 'com.local.airimessage7');
+  assert.equal(appPlist.CFBundleDisplayName, 'AirImessage7');
+  assert.equal(appPlist.CFBundleExecutable, 'AirImessage7');
   assert.equal(appPlist.MinimumOSVersion, '7.0');
   assert.equal(appPlist.UIApplicationExitsOnSuspend, true);
 
-  const daemonPlist = readPlist('src/com.local.imbridged.plist');
-  assert.equal(daemonPlist.Label, 'com.local.imbridged');
-  assert.deepEqual(daemonPlist.ProgramArguments, ['/usr/local/bin/imbridged']);
+  const daemonPlist = readPlist('src/com.airimessage7.daemon.plist');
+  assert.equal(manifest.daemonLabel, daemonPlist.Label);
+  assert.deepEqual(daemonPlist.ProgramArguments, ["/usr/local/bin/" + manifest.daemonName]);
+  assert.equal(daemonPlist.Label, 'com.airimessage7.daemon');
+  assert.deepEqual(daemonPlist.ProgramArguments, ['/usr/local/bin/airimessage7d']);
   assert.equal(daemonPlist.RunAtLoad, true);
   assert.equal(daemonPlist.KeepAlive, true);
 }
 
 function assertAppIconsValid(): void {
   const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  const resDir = path.join(SRC_DIR, 'Resources');
+  const resDir = path.join(REPO_ROOT, 'Resources');
 
   for (const [iconName, expectedDim] of Object.entries(EXPECTED_ICONS)) {
     const iconPath = path.join(resDir, iconName);
-    assert.ok(fs.existsSync(iconPath) && fs.statSync(iconPath).isFile(), `Missing icon: src/Resources/${iconName}`);
+    assert.ok(fs.existsSync(iconPath) && fs.statSync(iconPath).isFile(), `Missing icon: Resources/${iconName}`);
     const data = fs.readFileSync(iconPath);
-    assert.ok(data.length >= 24 && data.subarray(0, 8).equals(pngSig), `Invalid PNG magic: src/Resources/${iconName}`);
+    assert.ok(data.length >= 24 && data.subarray(0, 8).equals(pngSig), `Invalid PNG magic: Resources/${iconName}`);
     const chunkLen = data.readUInt32BE(8);
     const chunkType = data.subarray(12, 16).toString('ascii');
-    assert.ok(chunkType === 'IHDR' && chunkLen >= 13, `Missing PNG IHDR chunk: src/Resources/${iconName}`);
+    assert.ok(chunkType === 'IHDR' && chunkLen >= 13, `Missing PNG IHDR chunk: Resources/${iconName}`);
     const width = data.readUInt32BE(16);
     const height = data.readUInt32BE(20);
     assert.deepEqual([width, height], expectedDim, `${iconName}: expected ${expectedDim.join('x')}, got ${width}x${height}`);
@@ -307,45 +316,45 @@ function assertAppIconsValid(): void {
 }
 
 function assertProtocolAlignment(): void {
-  for (const expectedDir of ['imessage', 'springboard', 'daemon', 'bulletin', 'Resources']) {
+  for (const expectedDir of ['imessage', 'springboard', 'daemon', 'bulletin']) {
     const full = path.join(SRC_DIR, expectedDir);
     assert.ok(fs.existsSync(full) && fs.statSync(full).isDirectory(), `Missing expected src/${expectedDir}/ directory`);
   }
 
   const msgH = readText('src/imessage/message_core.h');
   const msgM = readText('src/imessage/MessageHook.m');
-  const bbM = readText('src/bulletin/IMBridgeBulletinDataProvider.m');
+  const bbM = readText('src/bulletin/AirImessage7BulletinDataProvider.m');
   const tweakM = readText('src/springboard/Tweak.m');
   const bbMk = readText('src/bulletin/Makefile');
 
-  assert.ok(msgH.includes('com.local.imbridge'));
-  assert.ok(tweakM.includes('com.local.imbridge'));
-  assert.ok(tweakM.includes('/usr/local/bin/imbridged'));
-  assert.ok(bbM.includes('com.local.imbridge.bulletin'));
-  assert.ok(tweakM.includes('com.local.imbridge.bulletin'));
-  assert.ok(bbM.includes('IMBridgeBulletinDataProvider'));
-  assert.ok(tweakM.includes('IMBridgeBulletinDataProvider'));
+  assert.ok(msgH.includes('com.local.airimessage7'));
+  assert.ok(tweakM.includes('com.local.airimessage7'));
+  assert.ok(tweakM.includes('/usr/local/bin/airimessage7d'));
+  assert.ok(bbM.includes('com.local.airimessage7.bulletin'));
+  assert.ok(tweakM.includes('com.local.airimessage7.bulletin'));
+  assert.ok(bbM.includes('AirImessage7BulletinDataProvider'));
+  assert.ok(tweakM.includes('AirImessage7BulletinDataProvider'));
 
   for (const darwinName of [
-    'com.local.imbridge.toggle',
-    'com.local.imbridge.start',
-    'com.local.imbridge.stop'
+    'com.local.airimessage7.toggle',
+    'com.local.airimessage7.start',
+    'com.local.airimessage7.stop'
   ]) {
     assert.ok(msgM.includes(darwinName), `Missing ${darwinName} in MessageHook.m`);
     assert.ok(tweakM.includes(darwinName), `Missing ${darwinName} in Tweak.m`);
   }
 
-  assert.ok(bbM.includes('com.local.imbridge.notify'));
-  assert.ok(tweakM.includes('com.local.imbridge.notify'));
-  assert.ok(bbM.includes('com.local.imbridge.bbplugin'));
-  assert.ok(tweakM.includes('com.local.imbridge.bbplugin'));
+  assert.ok(bbM.includes('com.local.airimessage7.notify'));
+  assert.ok(tweakM.includes('com.local.airimessage7.notify'));
+  assert.ok(bbM.includes('com.local.airimessage7.bbplugin'));
+  assert.ok(tweakM.includes('com.local.airimessage7.bbplugin'));
 
   assert.ok(msgH.includes('8788') && tweakM.includes('8788'));
   assert.ok(msgH.includes('8789'));
   assert.ok(
     msgH.includes('IMB_DEFAULT_BRIDGE_HANDLE') &&
-      msgH.includes('"imbridge@air"') &&
-      (msgM.includes('"imbridge@air"') || msgM.includes('IMB_DEFAULT_BRIDGE_HANDLE'))
+      msgH.includes('"airimessage7@air"') &&
+      (msgM.includes('"airimessage7@air"') || msgM.includes('IMB_DEFAULT_BRIDGE_HANDLE'))
   );
   assert.ok(msgM.includes('FZMessage'));
   assert.ok(msgM.includes('didSendMessage:forChat:style:'));
@@ -375,7 +384,7 @@ function assertProtocolAlignment(): void {
 
   assert.ok(bbMk.includes('/System/Library/BulletinBoardPlugins'));
   assert.ok(bbMk.includes('Info.plist'));
-  assert.ok(bbMk.includes('IMBridgeBulletin'));
+  assert.ok(bbMk.includes('AirImessage7Bulletin'));
 
   assert.ok(msgM.includes('richtext_core.h'));
   assert.ok(msgM.includes('CKTextBalloonView'));

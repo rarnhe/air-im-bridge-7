@@ -3,9 +3,9 @@ ARCHS := arm64
 
 include $(THEOS)/makefiles/common.mk
 
-TWEAK_NAME = IMBridgeSpringBoard
-IMBridgeSpringBoard_FILES = banner_core.c Tweak.m
-IMBridgeSpringBoard_FRAMEWORKS = UIKit Foundation AudioToolbox CoreGraphics QuartzCore
-IMBridgeSpringBoard_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
+TWEAK_NAME = AirImessage7SpringBoard
+AirImessage7SpringBoard_FILES = banner_core.c Tweak.m
+AirImessage7SpringBoard_FRAMEWORKS = UIKit Foundation AudioToolbox CoreGraphics QuartzCore
+AirImessage7SpringBoard_CFLAGS = -fobjc-arc -fno-objc-exceptions -fno-exceptions -fno-threadsafe-statics -Wno-expansion-to-defined -Wno-deprecated-declarations
 
 include $(THEOS_MAKE_PATH)/tweak.mk

@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleExecutable</key>
-	<string>IMBridgeBulletin</string>
+	<string>AirImessage7Bulletin</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.local.imbridge.bulletin</string>
+	<string>com.local.airimessage7.bulletin</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>IMBridgeBulletin</string>
+	<string>AirImessage7Bulletin</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
@@ -19,6 +19,6 @@
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>NSPrincipalClass</key>
-	<string>IMBridgeBulletinDataProvider</string>
+	<string>AirImessage7BulletinDataProvider</string>
 </dict>
 </plist>

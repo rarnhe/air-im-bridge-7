@@ -7,7 +7,7 @@
 #include <time.h>
 
 const char *imb_get_bridge_dir(void) {
-    const char *env = getenv("IMBRIDGE_DIR");
+    const char *env = getenv("AIRIMESSAGE7_DIR");
     if (env && env[0] != '\0') {
         return env;
     }
@@ -28,11 +28,11 @@ static uint16_t imb_parse_port_env(const char *env_name, uint16_t default_port) 
 }
 
 uint16_t imb_get_daemon_port(void) {
-    return imb_parse_port_env("IMBRIDGE_PORT", IMB_DEFAULT_DAEMON_PORT);
+    return imb_parse_port_env("AIRIMESSAGE7_PORT", IMB_DEFAULT_DAEMON_PORT);
 }
 
 uint16_t imb_get_inject_port(void) {
-    return imb_parse_port_env("IMBRIDGE_INJECT_PORT", IMB_DEFAULT_INJECT_PORT);
+    return imb_parse_port_env("AIRIMESSAGE7_INJECT_PORT", IMB_DEFAULT_INJECT_PORT);
 }
 
 int imb_read_bridge_state_from_dir(const char *dir_path) {

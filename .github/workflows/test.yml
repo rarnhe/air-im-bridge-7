@@ -46,7 +46,7 @@ jobs:
       - name: Run C core unit tests with AddressSanitizer + UBSan
         run: |
           set -euo pipefail
-          ASAN_OUT="$(mktemp -d /tmp/imbridge-asan.XXXXXX)"
+          ASAN_OUT="$(mktemp -d /tmp/airimessage7-asan.XXXXXX)"
           trap 'rm -rf "${ASAN_OUT}"' EXIT
           CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
           gcc ${CFLAGS} -Isrc/imessage src/imessage/message_core.c tests/test_message_core.c -o "${ASAN_OUT}/test_message_core"
@@ -67,7 +67,7 @@ jobs:
 
       - name: TypeScript typecheck
         run: |
-          TS_TMP="$(mktemp -d /tmp/imbridge-ts.XXXXXX)"
+          TS_TMP="$(mktemp -d /tmp/airimessage7-ts.XXXXXX)"
           trap 'rm -rf "${TS_TMP}"' EXIT
           npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "${TS_TMP}" typescript @types/node
           "${TS_TMP}/node_modules/.bin/tsc" -p tsconfig.json --typeRoots "${TS_TMP}/node_modules/@types"
@@ -92,7 +92,7 @@ jobs:
 
       - name: TypeScript typecheck
         run: |
-          $tsTmp = Join-Path $env:RUNNER_TEMP "imbridge-ts"
+          $tsTmp = Join-Path $env:RUNNER_TEMP "airimessage7-ts"
           npm install --no-save --ignore-scripts --no-audit --no-fund --prefix $tsTmp typescript "@types/node"
           & "$tsTmp\node_modules\.bin\tsc.cmd" -p tsconfig.json --typeRoots "$tsTmp\node_modules\@types"
 
@@ -149,22 +149,22 @@ jobs:
           echo "=== dist/ Contents ==="
           ls -lh dist/
           echo "=== IPA Contents ==="
-          unzip -l dist/IMBridge.ipa
+          unzip -l dist/AirImessage7.ipa
           echo "=== DEB Metadata & Contents ==="
-          dpkg-deb -I dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
-          dpkg-deb -c dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
+          dpkg-deb -I dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb
+          dpkg-deb -c dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb
 
           INSP_DIR="$(mktemp -d /tmp/inspect-pkgs.XXXXXX)"
           trap 'rm -rf "${INSP_DIR}"' EXIT
-          unzip -q dist/IMBridge.ipa -d "${INSP_DIR}/ipa"
-          dpkg-deb -x dist/com.local.imbridge_1.0.0_iphoneos-arm.deb "${INSP_DIR}/deb"
+          unzip -q dist/AirImessage7.ipa -d "${INSP_DIR}/ipa"
+          dpkg-deb -x dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb "${INSP_DIR}/deb"
           OTOOL="${THEOS}/toolchain/linux/iphone/bin/otool"
           for bin in \
-            "${INSP_DIR}/ipa/Payload/IMBridge.app/IMBridge" \
-            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/IMBridgeIM.dylib" \
-            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/IMBridgeSpringBoard.dylib" \
-            "${INSP_DIR}/deb/System/Library/BulletinBoardPlugins/IMBridgeBulletin.bundle/IMBridgeBulletin" \
-            "${INSP_DIR}/deb/usr/local/bin/imbridged" ; do
+            "${INSP_DIR}/ipa/Payload/AirImessage7.app/AirImessage7" \
+            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/AirImessage7IM.dylib" \
+            "${INSP_DIR}/deb/Library/MobileSubstrate/DynamicLibraries/AirImessage7SpringBoard.dylib" \
+            "${INSP_DIR}/deb/System/Library/BulletinBoardPlugins/AirImessage7Bulletin.bundle/AirImessage7Bulletin" \
+            "${INSP_DIR}/deb/usr/local/bin/airimessage7d" ; do
             echo "--- otool -hv ${bin##*/} ---"
             "${OTOOL}" -hv "${bin}"
           done
@@ -172,9 +172,10 @@ jobs:
       - name: Upload iOS 7 arm64 IPA, DEB & USB installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: imbridge-ios7-arm64-packages
+          name: airimessage7-ios7-arm64-packages
           path: |
-            dist/IMBridge.ipa
-            dist/com.local.imbridge_1.0.0_iphoneos-arm.deb
+            dist/AirImessage7.ipa
+            dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb
             dist/install-ipa-deb.ts
+            dist/uninstall-ipa-deb.ts
           if-no-files-found: error
