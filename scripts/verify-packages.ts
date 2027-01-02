@@ -19,6 +19,9 @@ const MH_EXECUTE = 0x2;
 const MH_DYLIB = 0x6;
 const LC_VERSION_MIN_IPHONEOS = 0x25;
 const LC_BUILD_VERSION = 0x32;
+const LC_LOAD_DYLIB = 0x0c;
+const LC_LOAD_WEAK_DYLIB = 0x80000018;
+const LC_REEXPORT_DYLIB = 0x8000001f;
 
 const EXPECTED_ICONS: Record<string, [number, number]> = {
   'Icon-76@2x.png': [152, 152],
@@ -285,7 +288,29 @@ function parsePngDimensions(data: Buffer): [number, number] {
   return [width, height];
 }
 
-function verifyArm64MachoBuffer(data: Buffer, expectedFiletypes: number[], label: string): void {
+function findOtoolPath(): string | null {
+  if (process.platform === 'win32') {
+    return null;
+  }
+  const candidates = [
+    process.env.OTOOL,
+    process.env.THEOS ? path.join(process.env.THEOS, 'toolchain', 'linux', 'iphone', 'bin', 'otool') : null,
+    path.join(os.homedir(), 'theos', 'toolchain', 'linux', 'iphone', 'bin', 'otool'),
+    '/opt/theos/toolchain/linux/iphone/bin/otool'
+  ].filter((x): x is string => Boolean(x));
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) {
+      return cand;
+    }
+  }
+  const probe = spawnSync('which', ['otool'], { encoding: 'utf8' });
+  if (probe.status === 0 && probe.stdout.trim()) {
+    return probe.stdout.trim();
+  }
+  return null;
+}
+
+function verifyArm64MachoBuffer(data: Buffer, expectedFiletypes: number[], label: string): { dylibs: string[] } {
   assert.ok(data.length >= 32, `Binary too small for ${label}`);
 
   const magic = data.readUInt32LE(0);
@@ -302,6 +327,7 @@ function verifyArm64MachoBuffer(data: Buffer, expectedFiletypes: number[], label
 
   let offset = 32;
   let minIosVersion: number | null = null;
+  const dylibs: string[] = [];
   for (let i = 0; i < ncmds; i++) {
     if (offset + 8 > data.length) {
       break;
@@ -313,6 +339,16 @@ function verifyArm64MachoBuffer(data: Buffer, expectedFiletypes: number[], label
       minIosVersion = data.readUInt32LE(offset + 8);
     } else if (cmd === LC_BUILD_VERSION && cmdsize >= 24) {
       minIosVersion = data.readUInt32LE(offset + 12);
+    } else if ((cmd === LC_LOAD_DYLIB || cmd === LC_LOAD_WEAK_DYLIB || cmd === LC_REEXPORT_DYLIB) && cmdsize >= 24) {
+      const nameOff = data.readUInt32LE(offset + 8);
+      if (nameOff < cmdsize && offset + cmdsize <= data.length) {
+        const raw = data.subarray(offset + nameOff, offset + cmdsize);
+        const nul = raw.indexOf(0);
+        const dylibPath = (nul === -1 ? raw : raw.subarray(0, nul)).toString('utf8');
+        if (dylibPath) {
+          dylibs.push(dylibPath);
+        }
+      }
     }
     offset += cmdsize;
   }
@@ -321,7 +357,12 @@ function verifyArm64MachoBuffer(data: Buffer, expectedFiletypes: number[], label
   const major = (minIosVersion >>> 16) & 0xffff;
   const minor = (minIosVersion >>> 8) & 0xff;
   assert.ok(major + "." + minor === m.minIosVersion, `${label}: expected deployment target iOS ${m.minIosVersion}, got ${major}.${minor}`);
-  console.log(`  [OK] ${label}: 64-bit Mach-O arm64 (filetype=0x${filetype.toString(16).toUpperCase()}, minOS=${major}.${minor})`);
+  for (const dep of dylibs) {
+    assert.ok(!/Carbon/i.test(dep), `${label}: forbidden Carbon dependency detected in Mach-O LC_LOAD_DYLIB: ${dep}`);
+    assert.ok(!/WebKit/i.test(dep), `${label}: forbidden WebKit dependency detected in Mach-O LC_LOAD_DYLIB: ${dep}`);
+  }
+  console.log(`  [OK] ${label}: 64-bit Mach-O arm64 (filetype=0x${filetype.toString(16).toUpperCase()}, minOS=${major}.${minor}, dylibs=${dylibs.length})`);
+  return { dylibs };
 }
 
 function verifyIpa(): void {
@@ -333,6 +374,13 @@ function verifyIpa(): void {
 
   const hasAppPrefix = Array.from(entries.keys()).some((name) => name.startsWith(`Payload/${m.name}.app/`));
   assert.ok(hasAppPrefix, `Payload/${m.name}.app directory missing inside IPA`);
+
+  for (const entryName of entries.keys()) {
+    assert.ok(
+      !/(\.otf$|\.ttf$|latinmodern-math|\/fonts\/|vendor\/)/i.test(entryName),
+      `IPA mainBundle must not contain math fonts or vendor files: ${entryName}`
+    );
+  }
 
   const exeBuf = readZipEntryBuffer(zipBuf, entries, `Payload/${m.name}.app/${m.name}`);
   verifyArm64MachoBuffer(exeBuf, [MH_EXECUTE], `${m.name}.app/${m.name}`);
@@ -355,7 +403,7 @@ function verifyIpa(): void {
     assert.deepEqual(dims, expectedDim, `${iconName}: expected ${expectedDim.join('x')}, got ${dims.join('x')}`);
   }
 
-  console.log(`  [OK] IPA ZIP structure, Info.plist, and all ${Object.keys(EXPECTED_ICONS).length} icons verified.`);
+  console.log(`  [OK] IPA ZIP structure, Info.plist, zero leaked math fonts, and all ${Object.keys(EXPECTED_ICONS).length} icons verified.`);
 }
 
 function toWslPath(winPath: string, env: NodeJS.ProcessEnv): string {
@@ -498,6 +546,8 @@ function verifyDeb(): void {
     assert.ok(postinstText.includes('/var/mobile/MessageBridge/.state'), 'DEBIAN/postinst missing legacy .state migration');
     assert.ok(!postinstText.includes('rm -rf /var/mobile/MessageBridge'), 'Keep legacy user data');
     assert.ok(postinstText.includes(`${m.runtimeDir}/state`), `DEBIAN/postinst missing ${m.runtimeDir}/state initialization`);
+    assert.ok(postinstText.includes(`${m.runtimeDir}/fonts`), `DEBIAN/postinst missing ${m.runtimeDir}/fonts initialization`);
+    assert.ok(postinstText.includes('latinmodern-math.otf') && postinstText.includes('latinmodern-math.plist'), 'DEBIAN/postinst missing math font permissions setup');
     assert.ok(!postinstText.includes("banner.json"));
     assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
     assert.ok(postinstText.includes(`launchctl load -w /Library/LaunchDaemons/${m.daemonLabel}.plist`), 'DEBIAN/postinst missing LaunchDaemon load');
@@ -514,17 +564,43 @@ function verifyDeb(): void {
     const dataModes = parseTarListingModes(dataListing);
     assertArchiveMode(dataModes, `./Library/MobileSubstrate/DynamicLibraries/${m.tweakName}.dylib`, '-rwxr-xr-x');
     assertArchiveMode(dataModes, `./Library/MobileSubstrate/DynamicLibraries/${m.tweakName}.plist`, '-rw-r--r--');
-    assert.doesNotMatch(dataListing, /AirImessage7IM\.|AirImessage7SpringBoard|BulletinBoardPlugins|banner\.json/);
+    assert.doesNotMatch(dataListing, /AirImessage7IM\.|AirImessage7SpringBoard|BulletinBoardPlugins|banner\.json|vendor\/|\.(?:c|m|h|py)$/);
     assertArchiveMode(dataModes, `./usr/local/bin/${m.daemonName}`, '-rwxr-xr-x');
     assertArchiveMode(dataModes, `./Library/LaunchDaemons/${m.daemonLabel}.plist`, '-rw-r--r--');
+
+    const relRuntime = m.runtimeDir.replace(/^\//, '');
+    assertArchiveMode(dataModes, `./${relRuntime}/fonts/latinmodern-math.otf`, '-rw-r--r--');
+    assertArchiveMode(dataModes, `./${relRuntime}/fonts/latinmodern-math.plist`, '-rw-r--r--');
 
     const msgDylib = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', `${m.tweakName}.dylib`);
     const msgPlist = path.join(dataDir, 'Library', 'MobileSubstrate', 'DynamicLibraries', `${m.tweakName}.plist`);
     const daemonBin = path.join(dataDir, 'usr', 'local', 'bin', m.daemonName);
     const ldPlist = path.join(dataDir, 'Library', 'LaunchDaemons', `${m.daemonLabel}.plist`);
+    const fontOtf = path.join(dataDir, relRuntime, 'fonts', 'latinmodern-math.otf');
+    const fontPlist = path.join(dataDir, relRuntime, 'fonts', 'latinmodern-math.plist');
 
-    verifyArm64MachoBuffer(fs.readFileSync(msgDylib), [MH_DYLIB], `${m.tweakName}.dylib`);
+    assert.ok(fs.existsSync(fontOtf) && fs.statSync(fontOtf).size > 10000, 'DEB math font latinmodern-math.otf missing or empty');
+    const fontPlistDict = asDict(parsePlistXml(fs.readFileSync(fontPlist, 'utf8')), 'latinmodern-math.plist');
+    assert.ok(Object.keys(fontPlistDict).length > 0, 'latinmodern-math.plist must be valid non-empty plist');
+
+    const dylibMacho = verifyArm64MachoBuffer(fs.readFileSync(msgDylib), [MH_DYLIB], `${m.tweakName}.dylib`);
+    assert.ok(
+      dylibMacho.dylibs.some((d) => d.includes('CoreText.framework/CoreText')),
+      `${m.tweakName}.dylib must link CoreText.framework`
+    );
     verifyArm64MachoBuffer(fs.readFileSync(daemonBin), [MH_EXECUTE], `usr/local/bin/${m.daemonName}`);
+
+    const otoolBin = findOtoolPath();
+    if (otoolBin) {
+      for (const targetBin of [msgDylib, daemonBin]) {
+        const otoolOut = runCommand(otoolBin, ['-L', targetBin], env);
+        assert.ok(!/Carbon/i.test(otoolOut), `otool -L found forbidden Carbon dependency in ${targetBin}:\n${otoolOut}`);
+        assert.ok(!/WebKit/i.test(otoolOut), `otool -L found forbidden WebKit dependency in ${targetBin}:\n${otoolOut}`);
+      }
+      const dylibDeps = runCommand(otoolBin, ['-L', msgDylib], env);
+      assert.ok(dylibDeps.includes('CoreText.framework/CoreText'), `otool -L missing CoreText.framework in ${msgDylib}`);
+      console.log(`  [OK] otool -L verified zero Carbon and valid CoreText dependency.`);
+    }
 
     const mp = asDict(parsePlistXml(fs.readFileSync(msgPlist, 'utf8')), `${m.tweakName}.plist`);
     const mpFilter = asDict(mp.Filter, `${m.tweakName}.plist Filter`);
@@ -532,9 +608,32 @@ function verifyDeb(): void {
     assert.deepEqual(mpFilter.Executables, ['MobileSMS','SpringBoard','imagent']);
     assert.deepEqual(mpFilter.Bundles, ['com.apple.MobileSMS','com.apple.springboard']);
     const binary = fs.readFileSync(msgDylib);
-    for (const symbol of ['CKTypingIndicatorLayer', 'startPulseAnimation', 'SBApplicationIcon', 'Icon-On-76@2x.png'])
-      assert.ok(binary.includes(symbol), symbol);
-    assert.ok(!binary.includes('SBBannerController'));
+    for (const symbol of [
+      'CKTypingIndicatorLayer',
+      'startPulseAnimation',
+      'SBApplicationIcon',
+      'Icon-On-76@2x.png',
+      'AirRichTextRenderer',
+      'AirMathAttachment',
+      'AirMathDrawing',
+      'MTMathListBuilder',
+      'MTTypesetter',
+      'air_md_parse',
+      'air_math_layout_fit'
+    ]) {
+      assert.ok(binary.includes(symbol), `Missing expected symbol in ${m.tweakName}.dylib: ${symbol}`);
+    }
+    for (const forbidden of [
+      'SBBannerController',
+      'Carbon.framework',
+      'MTMathUILabel',
+      'WKWebView',
+      'UIWebView',
+      'CGBitmapContextCreate',
+      'getValue:size:'
+    ]) {
+      assert.ok(!binary.includes(forbidden), `Forbidden symbol/API found in ${m.tweakName}.dylib: ${forbidden}`);
+    }
 
     const lp = asDict(parsePlistXml(fs.readFileSync(ldPlist, 'utf8')), `${m.daemonLabel}.plist`);
     assert.equal(lp.Label, m.daemonLabel);
@@ -542,10 +641,63 @@ function verifyDeb(): void {
     assert.equal(lp.RunAtLoad, true);
     assert.equal(lp.KeepAlive, true);
 
-    console.log('  [OK] DEB DEBIAN/{control,postinst,prerm}, paths, permissions, plists, and both arm64 Mach-O binaries verified.');
+    console.log('  [OK] DEB DEBIAN/{control,postinst,prerm}, fonts (0644), paths, permissions, plists, and both arm64 Mach-O binaries verified.');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+}
+
+function collectFilesRecursive(dir: string): string[] {
+  const out: string[] = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...collectFilesRecursive(full));
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function stripCommentsForScan(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+}
+
+function verifyStaticNoCarbonNoBitmap(): void {
+  const richtextFiles = collectFilesRecursive(path.join(REPO_ROOT, 'src', 'richtext'));
+  assert.ok(richtextFiles.length > 0, 'Missing src/richtext/ files');
+
+  const msgHookPath = path.join(REPO_ROOT, 'src', 'imessage', 'MessageHook.m');
+  assert.ok(fs.existsSync(msgHookPath), 'Missing src/imessage/MessageHook.m');
+
+  const iosMathCodeFiles = [
+    ...collectFilesRecursive(path.join(REPO_ROOT, 'vendor', 'iosMath', 'lib')),
+    ...collectFilesRecursive(path.join(REPO_ROOT, 'vendor', 'iosMath', 'render'))
+  ];
+  assert.ok(iosMathCodeFiles.length > 0, 'Missing vendor/iosMath/{lib,render} files');
+
+  const forbiddenGlobal = /\b(Carbon\.framework|UIGraphicsBeginImageContext|UIGraphicsBeginImageContextWithOptions|UIGraphicsGetImageFromCurrentImageContext|CGBitmapContextCreate|UIWebView|WKWebView|MTMathUILabel)\b|<Carbon\//;
+
+  for (const file of [...richtextFiles, msgHookPath, ...iosMathCodeFiles]) {
+    const raw = fs.readFileSync(file, 'utf8');
+    const codeOnly = stripCommentsForScan(raw);
+    const match = forbiddenGlobal.exec(codeOnly);
+    assert.ok(match === null, `Forbidden Carbon/bitmap/WebView token "${match?.[0]}" in ${file}`);
+    assert.ok(!codeOnly.includes('getValue:size:'), `Forbidden iOS 11+ getValue:size: API in ${file}`);
+  }
+
+  for (const file of [...richtextFiles, ...iosMathCodeFiles]) {
+    const codeOnly = stripCommentsForScan(fs.readFileSync(file, 'utf8'));
+    const withoutContainerSig = codeOnly.replace(/-\s*\(\s*(?:nullable\s+)?UIImage\s*\*\s*\)\s*imageForBounds\s*:/g, '');
+    assert.ok(!/\bUIImage\b/.test(withoutContainerSig), `Forbidden UIImage usage in pure-vector math path: ${file}`);
+  }
+
+  const attachImpl = fs.readFileSync(path.join(REPO_ROOT, 'src', 'richtext', 'AirMathAttachment.m'), 'utf8');
+  assert.match(attachImpl, /-\s*\(\s*UIImage\s*\*\s*\)\s*imageForBounds:[\s\S]*?return\s+nil\s*;/, 'AirMathAttachment imageForBounds: must return nil');
+
+  console.log('  [OK] Static zero-Carbon and zero-bitmap-math checks passed for src/richtext/, MessageHook.m, and vendor/iosMath.');
 }
 
 function verifyFlatWorkspace(): void {
@@ -611,6 +763,7 @@ function verifyDistInstaller(): void {
 
 function main(): void {
   syncManifest(true);
+  verifyStaticNoCarbonNoBitmap();
   verifyIpa();
   verifyDeb();
   verifyDistInstaller();

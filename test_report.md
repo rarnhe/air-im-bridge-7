@@ -1,49 +1,178 @@
-# AirImessage7 配置会话验证
+# AirImessage7 富文本与数学公式渲染验证报告
 
-[PR #2 的最新双轨结果](https://github.com/rarnhe/air-imessage-7/pull/2/checks)按提交记录。以下区分本地执行结果、CI 检查范围和真机验证。
+[PR #2 双轨 CI 检查页面](https://github.com/rarnhe/air-imessage-7/pull/2/checks)（最新提交的 GitHub Actions 运行链接由 `@lead` 推送分支 `feat/airimessage7-manifest-usb` 后同步跟踪；本报告严格区分本地自动化执行结果、CI 范围与 iOS 7 真机待检项目，**绝不将未执行的真机或未运行环境标记为 `PASS`**）。
 
-## 本地通过
+---
 
-- Node 24 与 GCC 运行 `make -C tests test CC=gcc`，覆盖登录状态、离线发送、真实账号普通发送、账号精确匹配、群聊隔离、旧账号拒绝和富文本。
-- `tests/test_config.mjs` 直接执行守护进程使用的 ES5 规则，验证文字及 apps 查询、两种完整配置回传、合并、密钥保留、错误字段、类型、非法 JSON 与跨账号拒绝。
-- 使用 AirBanner7 的 454a7a0 与 AirVoice7 的 bd88bad 安装脚本中默认 JSON，验证读取及写入内容往返。
-- 仓库结构、图标、plist 和原生输入接口引用检查通过。
+## 1. 总体状态总览
 
-## GitHub Actions
+| 检查类别 | 状态 | 说明 |
+| --- | --- | --- |
+| Track 1：C 核心单元测试（7 组，GCC / Clang / ASan+UBSan） | `PASS` | `test_message_core`、`test_richtext_core`（`md4c` + `air_markdown_core` + `air_math_layout_core`）、`test_math_layout_core`、`test_embed.sh` 全绿 |
+| Track 1：仓库规范、清单同步、图标、零 Carbon/零位图静态扫描 | `PASS` | `node tests/test_repo_conventions.ts`、`npm run test:conventions` 全绿 |
+| Track 1：TypeScript 类型检查（`tsc --noEmit`） | `BLOCKED`（本地无 `node_modules/typescript`，待 CI Ubuntu/Windows 实跑） | 仓库保持零 `node_modules` 与零 `npm install` 宿主机依赖；`.github/workflows/test.yml` 在 Ubuntu 与 Windows 双轨自动安装临时 `typescript` 并执行 |
+| Track 2：iOS 7.0 `arm64` Theos 交叉编译与 IPA/DEB 包验 | `PASS` | `npm run build:ios7` 与 `npm run verify:packages` 零错误通过，`otool -hv`/`otool -L` 校验通过 |
+| Track 1：Windows 11 + WSL2 实机组合 | `BLOCKED`（当前执行环境为 Linux Devbox） | `tests/run-tests.ts` 与 `scripts/build-ios7.ts` 已同步更新 Windows/WSL2 路径，并由 `.github/workflows/test.yml` 的 `windows-latest` 轨道验证宿主检查 |
+| iOS 7.x `arm64` 真机运行时与视觉验收 | `DEVICE VERIFICATION REQUIRED` | 需在已越狱 iPad Air（iOS 7.x `arm64`）实机部署验证，见第 15 节完整清单 |
 
-| 轨道 | 验收项目 |
-| --- | --- |
-| Ubuntu 和 Windows | GCC、Clang、ASan、UBSan、Node 配置测试、TypeScript 和宿主检查 |
-| iOS 7 arm64 | Theos 构建、Mach-O 和权限、IPA 及 DEB 结构、检查同一插件的三个注入目标、图标和 ChatKit 符号，排除独立 SpringBoard 插件、BulletinBoard 包及旧 banner.json 初始化 |
+---
 
-## 静音开关与输入提示回归
+## 2. 清单与红线约束核验（`PASS`）
 
-- 本地 `npm test` 通过。输入状态测试覆盖同会话多入口合并、旧定时器失效、取消、后备图层撤回及 1500 种时长。配置隔离、富文本、无 Node 嵌入及项目检查通过。
-- CI 解包验证 IPA 不含 UIApplicationMain，单个 Tweak 的过滤配置包含 SpringBoard、MobileSMS、imagent。检查图标和原生输入图层符号，并排除旧横幅控制器。
-- 自动测试无法证明设备上的私有方法签名、触摸事件、缓存刷新及动画绘制效果。以本页顶部链接中的最新提交检查为准。
+- **`app.manifest.json` 严格遵守**：`name=AirImessage7`、`bundleId=com.local.airimessage7`、`daemonName=airimessage7d`、`daemonLabel=com.airimessage7.daemon`、`tweakName=AirImessage7`、`runtimeDir=/var/mobile/Library/AirImessage7`、`minIosVersion=7.0`、`sdkVersion=11.4`、`archs=arm64`。`syncManifest(true)` 校验通过。
+- **最低版本与工具链红线**：保持 iOS `7.0` deployment target 未提高；未要求 iOS 设备或 WSL 内安装 Node.js（`scripts/embed-config.sh` 仅用 `od` + `awk`，`test_embed.sh` 实测通过）；`.github/workflows/test.yml` 未新增 `macos-latest`；仓库内零 `.py` 文件与零 `python` 引用；`src/` 严格扁平（零 `mindepth 2` 目录）。
+- **进程隔离**：`src/imessage/MessageHook.m` 仅在 `MobileSMS`（`com.apple.MobileSMS`）分支调用 `[AirRichTextRenderer initializeForMobileSMSIfNeeded]`；`SpringBoard` 与 `imagent` 绝不初始化富文本引擎、数学字体或 TextKit/LayoutManager Hook（`imagent` 仅在开关关闭时清理缓存）。
 
-## 待 iOS 7 真机复核
+---
 
-- 连续点击桌面图标两次，间隔超过 250 毫秒，检查无启动动画、声音或角标变化。核对开关图标、state 文件、重启桌面后的恢复与其他图标的正常启动。
-- 观察输入提示在键盘收放、横竖屏切换时的位置，核对原生 Cell 或 Layer 日志、撤回原因及回复等待结果。
+## 3. P0 第三方依赖溯源与移植核查（`PASS`）
 
+| 依赖 | 上游仓库 | 固定 Tag / Commit SHA | 许可证 | 本地实核结果 |
+| --- | --- | --- | --- | --- |
+| `vendor/md4c/` | `https://github.com/mity/md4c` | `v0.6.0` / `7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4` | MIT（`vendor/md4c/LICENSE`） | 仅纳入 `md4c.{h,c}`、`md4c-html.{h,c}`、`entity.{h,c}`、`LICENSE`、`SOURCE.md`；零修改、无 Demo/测试程序、离线编译通过 |
+| `vendor/iosMath/` | `https://github.com/kostub/iosMath` | `2.5.0` / `838cddc01fdd67efd530f8bb67959ad2715f9b06` | MIT（`vendor/iosMath/LICENSE`） | 仅纳入 10 个核心 `.m` 源码及对应 `.h`，含 6 项最小移植补丁（见 `vendor/iosMath/SOURCE.md`）：去 `@import`、iOS 7 `[NSValue getValue:]`、纯 `CGContext*` 绘制、去 `@throw`/`@try` 兼容 `-fno-objc-exceptions`、进程内目录直载字体、去 `-Wsign-compare` 告警 |
+| `Latin Modern Math` | 随 `iosMath 2.5.0` 分发 | 字体 `v1.959` / 度量表 schema `1.4` | GUST Font License / LPPL | `latinmodern-math.otf`（733,736 B）与 `latinmodern-math.plist`（309,222 B）仅打入 DEB `/var/mobile/Library/AirImessage7/fonts/`（`0644`），未混入 IPA |
 
-1. 未登录打开信息，连续向普通联系人发送三条文字，确认单个原生提示消失，两个配置会话均无回复。
-2. 发送后切换会话或收到真实消息，检查旧提示撤回且不影响新会话。
-3. 分别向两个配置账号发送文字，核对原文件内容（用测试密钥）。交错发送有效更新与查询，确认撤回之后才回复，文件权限及未修改字段保持可用。
-4. 发送另一账号的 JSON、错误类型与损坏的 JSON，核对两文件均未改变。检查文件缺失、拒绝写入时不回复成功。
-5. 检查设备上的 Unix 套接字权限、守护进程状态、原生输入显示和两应用重新加载。交叉编译不覆盖这些运行时行为。
+---
 
-## 清单同步与 WSL 构建回归
+## 4. 静态与二进制红线检查（零 Carbon / 零位图公式）（`PASS`）
 
-- 在没有 Node 的 Bash 路径下复现旧构建脚本第 170 行失败。修复后运行 `npm test` 通过，嵌入阶段只提供 od 和 awk。测试编译生成的数组，检查末尾零字节，并将原始配置、中文和 CRLF 样本逐字节比对。
-- 宿主机按清单同步原生头文件、Make 变量、应用 plist、DEB 控制信息、启动配置和 USB 安装常量。测试以只读模式检查同步结果。
-- CI 交叉编译阶段将 Bash 内的 node 调用设为返回 127，宿主仍以 Node 24 启动。产物检查读取实际 IPA 的显示名、版本和标识，验证 DEB 中清单指定的插件、过滤条件和守护进程，拒绝旧插件残留。
-- [当前提交的检查结果](https://github.com/rarnhe/air-imessage-7/pull/2/checks)包含 Windows 宿主与 Linux Theos 两种环境。未在用户的 Windows + WSL 组合或 iOS 7 真机执行。
+- **源码静态检查**（`scripts/verify-packages.ts` 与 `tests/test_repo_conventions.ts`）：
+  - `src/richtext/`、`src/imessage/MessageHook.m`、`vendor/iosMath/{lib,render}/` 全量扫描：零 `Carbon.framework` / `<Carbon/`、零 `UIGraphicsBeginImageContext*`、零 `UIGraphicsGetImageFromCurrentImageContext`、零 `CGBitmapContextCreate`、零 `UIWebView`、零 `WKWebView`、零 `MTMathUILabel`、零 iOS 11+ `[NSValue getValue:size:]`；
+  - `src/richtext/` 与 `vendor/iosMath/` 除 `NSTextAttachmentContainer` 协议方法签名 `- (UIImage *)imageForBounds:` 外零 `UIImage` 使用，且 `AirMathAttachment.m` 内 `imageForBounds:` 实测强制 `return nil;`；
+  - 全仓零 `object_setIvar`、零裸 `id *`、`src/imessage/richtext_core.{h,c}` 已彻底删除、零旧品牌名残留。
+- **二进制 Mach-O 与 `otool -L` 检查**：
+  - `AirImessage7.dylib`（697,952 B）：`MH_MAGIC_64` / `ARM64` / `DYLIB`，`minOS=7.0`，链接 `CoreText.framework/CoreText`、`CoreGraphics`、`UIKit`、`Foundation`、`QuartzCore`、`CydiaSubstrate`、`libobjc`、`libSystem`，**`otool -L` 与 `LC_LOAD_DYLIB` 均零 `Carbon`、零 `WebKit`**；
+  - 二进制内包含 `AirRichTextRenderer`、`AirMathAttachment`、`AirMathDrawing`、`MTMathListBuilder`、`MTTypesetter`、`air_md_parse`、`air_math_layout_fit` 等符号及保留符号 `CKTypingIndicatorLayer`、`startPulseAnimation`、`SBApplicationIcon`、`Icon-On-76@2x.png`；不含 `SBBannerController`、`Carbon.framework`、`MTMathUILabel`、`WKWebView`、`UIWebView`、`CGBitmapContextCreate`、`getValue:size:`。
 
-## 发送后立即撤回的回归
+---
 
-真机原日志中两个会话各命中五个发送入口，随后在同一秒出现 cancelled，未出现 typing support。旧日志没有标识具体分支，无法确定实际触发源。
+## 5. Track 2 iOS 7.0 `arm64` 构建与包验证（`PASS`）
 
-- 本地 npm test 通过。使用日志中的两种会话模拟五个发送入口，分别验证同 GUID 回显、本人消息、空回执、未知方向、输入状态和其他会话不会被判为对方正文。验证真正来信、同会话重建和不同会话的区分。
-- 真机预期在 typing: waiting 750ms 后看到 native cell visible 或 native layer attached，随后 typing end: completed。提前结束时记录原因、阶段和耗时。未直接运行 iOS 7 的 ChatKit，测试不代表屏幕上已观察到动画。
+执行命令：`npm run build:ios7 && npm run verify:packages`（以及 `sh -n postinst/prerm`）
+
+- **`dist/AirImessage7.ipa`**：
+  - 仅包含 `Payload/AirImessage7.app/AirImessage7`（`arm64` `MH_EXECUTE`、`minOS=7.0`、无 `UIApplicationMain`）、`Info.plist`（`com.local.airimessage7`、`MinimumOSVersion=7.0`、`UIApplicationExitsOnSuspend=true`）及 10 张双态 PNG 图标；
+  - **已确认零数学字体（`.otf`/`.ttf`）、零 `plist` 排版表、零 `vendor/` 文件泄露进 IPA `mainBundle`**。
+- **`dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb`**：
+  - 包含 `./Library/MobileSubstrate/DynamicLibraries/AirImessage7.dylib`（`0755`）、`AirImessage7.plist`（`0644`，`Executables: [MobileSMS, SpringBoard, imagent]`）、`./usr/local/bin/airimessage7d`（`0755`，`arm64` `MH_EXECUTE`、`minOS=7.0`）、`./Library/LaunchDaemons/com.airimessage7.daemon.plist`（`0644`）；
+  - 包含独立字体目录 `./var/mobile/Library/AirImessage7/fonts/latinmodern-math.otf`（`0644`）与 `./var/mobile/Library/AirImessage7/fonts/latinmodern-math.plist`（`0644`）；
+  - 确认 DEB 内无任何 `vendor/` 源码（`.c`/`.m`/`.h`/`.py`）或旧版 `banner.json` / `MessageBulletin.bundle`；
+  - `DEBIAN/postinst` 经 `sh -n` 校验通过：创建 `${RUNTIME_DIR}/fonts`，设置 `chown -R mobile:mobile ${RUNTIME_DIR}` 与 `0644` 权限，随后重启 `imagent`、`MobileSMS`（确保 `AirMathRenderer` 若首次启动加载失败可随安装重启重新加载字体）与 `SpringBoard`。
+
+---
+
+## 6. 第一组自动化测试：Markdown（`PASS`）
+
+执行测试：`tests/test_richtext_core.c -> test_group1_markdown`（真实调用 `air_richtext_detect_kind`、`air_md_parse`、`air_richtext_sanitize_html` 与 `vendor/md4c`）
+
+- 覆盖：纯文本快速路径（`used_fast_path == true`）、`H1`~`H6`、**粗体**、*斜体*、***粗斜体***（嵌套 span 位累积校验）、~~删除线~~、行内代码、围栏代码块（含 `code_lang`）、无序/有序/任务列表（`[x]`）、引用块、GFM 表格（列对齐 `left`/`right` 与表头/表体）、安全链接（保留 `https://` URL，剥离 `javascript:`）、中文 + 英文 + Emoji（`🚀` UTF-8 原样保留）、HTML 检测与安全净化（剥离 `<script>`、`<iframe>`、`on*`、`javascript:`）。
+
+---
+
+## 7. 第二组自动化测试：LaTeX 数学语法（`PASS`）
+
+执行测试：`tests/test_richtext_core.c -> test_group2_math_syntax`（联合 `air_math_check_complexity`）
+
+- 覆盖：纯数学触发 `AIR_RICHTEXT_KIND_MATH_ONLY`；`$E=mc^2$`、`$\frac{a}{b}$`、二次求根 `$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$`、`\sqrt{a_1^2 + b_2^2}`、`\sum_{i=1}^{n} i^2`、`\int_{0}^{\infty} e^{-x} \, dx`、`\lim_{x \to 0} \frac{\sin x}{x}`、`\begin{pmatrix} a & b \\ c & d \end{pmatrix}`、`\(a_1 * b_2 + c_3\)`、`\[\frac{\partial f}{\partial x}\]`。
+- 验证 LaTeX 反斜杠、公式内 `_` 和 `*` 未被 Markdown 误转为斜体/粗体，提取后的 LaTeX 全部通过复杂度上限检查。
+
+---
+
+## 8. 第三组自动化测试：混合排版（`PASS`）
+
+执行测试：`tests/test_richtext_core.c -> test_group3_mixed_layout`（联合 `air_utf8_to_utf16_offset`）
+
+- 覆盖：一元二次方程标题 + 勾股定理正文 + Emoji（`🚀`、`🎯`）+ 独立公式 + 列表行内公式混合文档；
+- 校验 `🚀 $E=mc^2$ 🎯` 中 Emoji 代理对（UTF-16 长度 2）之后的公式起始偏移计算准确（`utf16_offset == 3`）。
+
+---
+
+## 9. 第四组自动化测试：异常与边界输入（`PASS`）
+
+执行测试：`tests/test_richtext_core.c -> test_group4_edge_inputs` 与 `tests/test_math_layout_core.c -> test_complexity_and_quota_guards`
+
+- 覆盖：
+  - 货币金额（`$5`、`$10`、`$100`、`Save $50 when spending $200`）与转义 `\$` 不误判为数学公式；
+  - JSON 配置对象（含 `banner` / `asrUrl` / `wakePrefixes`）命中纯文本快速路径；
+  - 行内代码与围栏代码块内的 `$E=mc^2$`、`$$\frac{1}{2}$$`、`\(x+y\)` 保持代码样式（`math_count == 0`）；
+  - 未闭合 `$` / `\(` / `\[` / `$$` 保留原文不拆解；空表达式 `$$   $$` / `\(  \)` / `$ $` 拒绝为非公式或 `AIR_MATH_FALLBACK_EMPTY`；
+  - 非法 LaTeX / 括号不配对（`\frac{a}{b`、`a + b}` -> `AIR_MATH_FALLBACK_PARSE_ERROR`）、未知命令安全透传、超长公式（`> 2048` 字节 -> `TOO_LONG`）、深嵌套（24 层 `{` -> `TOO_DEEP`）、超大矩阵（`12x8` -> `MATRIX_TOO_LARGE`）、单消息超额公式数（`> 64` -> `TOO_MANY_FORMULAS`）；
+  - 特殊 Unicode（组合重音符、RTL 阿拉伯文、ZWJ 复合 Emoji）；
+  - Markdown 中 HTML 块可见正文保护（`<div>secret text</div>`、`<!-- c --> **m**`、`<div>\n**x** $a$\n</div>`、`<div>a < b</div>` 全文保留不丢字，`<script>` 内容剥离且前后块完整）。
+
+---
+
+## 10. 第五组自动化测试：排版度量、缓存与内存控制（部分 `PASS` / UIKit 部分 `DEVICE VERIFICATION REQUIRED`）
+
+- **纯 C 度量、缩放与缓存策略核心**（`PASS`，`tests/test_math_layout_core.c`）：
+  - `air_math_metrics_are_valid` 校验 `width > 0`、`ascent/descent >= 0`、`height == ascent + descent` 及 `NaN`/`Inf`/超限拒绝；
+  - `air_math_layout_fit` 校验未超宽公式 `scale == 1.0`、超宽且 `>= 0.55` 缩放比时等比同步更新 `width`/`ascent`/`descent`/`height`/`baselineOffset`、低于 `0.55` 时返回 `AIR_MATH_FALLBACK_TOO_WIDE_UNREADABLE`；
+  - `air_math_attachment_bounds` 返回 `(0, -descent, width, ascent + descent)`；
+  - `air_math_map_spans_to_utf16` 验证 Emoji 前后多公式 `U+FFFC` 位置（`utf16Length == 1`）与回退原文时的 UTF-16 长度还原；
+  - `air_richtext_build_cache_key` 验证按宽度（竖/横屏切换）、字号、RGBA 颜色、发送/接收方向、内容 128 位哈希与渲染版本严格隔离，且键中绝不包含敏感配置原文。
+- **UIKit `NSCache` 与 `UIApplicationDidReceiveMemoryWarningNotification` 真机响应**：`DEVICE VERIFICATION REQUIRED`（Linux/Windows 无 UIKit 运行时，仅验证 iOS 7 `arm64` 交叉编译通过与源码静态实现）。
+
+---
+
+## 11. 第六组自动化测试：业务回归（逻辑与静态检查 `PASS`，实机交互 `DEVICE VERIFICATION REQUIRED`）
+
+- **`config@airbanner7` & `config@airvoice7` 隔离与普通账户隔离**：`test_message_core.c`、`test_config.mjs`、`test_math_layout_core.c` 实测通过（含大小写与 `iMessage;-;mailto:` 前缀归一化、普通联系人与群聊隔离）；
+- **原文保留与复制无 `U+FFFC`**：`AirMathAttachment.m` 与 `AirTextKitHooks.m` 编译及符号检查通过；真机复制粘贴行为标 `DEVICE VERIFICATION REQUIRED`；
+- **模拟正在输入与图标开关**：`test_typing_callback_sequence` 与 `test_typing`（1500 种时长、5 入口合并、旧定时器作废、来信/切换撤回）在 `test_message_core.c` 全过；`IconHook.m` 与 `TypingIndicator.m` 符号在 `AirImessage7.dylib` 中验证存在。
+- **原生图片附件不被替换**：`AirRichTextRenderer.m` 在渲染前检查 `NSAttachmentAttributeName` 原生非数学附件短路透传（静态与编译通过，真机图文消息实测标 `DEVICE VERIFICATION REQUIRED`）。
+
+---
+
+## 12. 第七组自动化测试：压力测试与实测耗时（`PASS`）
+
+以下均为本机真实执行 `tests/test_richtext_core` 与 `tests/test_math_layout_core` 输出的实测耗时（`CLOCK_MONOTONIC`）：
+
+| 压测项 | GCC (`-O2`) | Clang (`-O2`) | GCC ASan+UBSan (`-O1 -g`) | 状态 |
+| --- | --- | --- | --- | --- |
+| 1000 条普通消息（快路径） | `0.66 ms` | `0.56 ms` | `6.75 ms` | `PASS` |
+| 500 条 Markdown 消息 | `1.70 ms` | `1.79 ms` | `21.35 ms` | `PASS` |
+| 200 条含公式消息（解析+复杂度检查） | `0.46 ms` | `0.41 ms` | `5.40 ms` | `PASS` |
+| 1000 次同公式重复解析 + 缓存键计算 | `1.96 ms` | `1.92 ms` | `21.65 ms` | `PASS` |
+| 500 个不同公式解析 | `0.70 ms` | `0.65 ms` | `9.98 ms` | `PASS` |
+| 20000 次缓存键失效重建 + 复杂度 + 等比缩放 | `18.79 ms` | `21.69 ms` | `56.16 ms` | `PASS` |
+
+---
+
+## 13. 多编译器与内存安全验证（`PASS`）
+
+- `make -C tests test CC=gcc`（`-std=c99 -Wall -Wextra -Werror -O2`）：`PASS`
+- `make -C tests test CC=clang`（`-std=c99 -Wall -Wextra -Werror -O2`）：`PASS`
+- `gcc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined` 全量运行 `test_message_core`、`test_richtext_core`、`test_math_layout_core`：零 ASan 越界/泄漏、零 UBSan 未定义行为，`PASS`
+- `npm run verify`（`tests/run-tests.ts` + `scripts/build-ios7.ts` + `scripts/verify-packages.ts`）：`PASS`
+
+---
+
+## 14. 既有功能与构建回归摘要（`PASS`）
+
+- **配置会话（`tests/test_config.mjs`）**：ES5 规则在 Node 22 实测通过查询、合并写入、密钥保留、非法字段/类型/跨账号拒绝及 AirBanner7/AirVoice7 默认 JSON 往返。
+- **无 Node 嵌入与清单同步（`tests/test_embed.sh` & `scripts/manifest.ts`）**：仅用 `od` + `awk` 生成 C 数组并逐字节与含中文及 CRLF 样本比对一致；清单同步在只读模式下通过。
+- **输入状态核心（`tests/test_message_core.c`）**：覆盖同 GUID 回显、本人消息、空回执、未知方向、同会话重建与不同会话隔离。
+
+---
+
+## 15. 真机待验证清单（`DEVICE VERIFICATION REQUIRED`）
+
+> 以下项目无法在 Linux/Windows 宿主机或交叉编译中替代执行，必须在已越狱 iOS 7.x `arm64` 设备（iPad Air）安装 `AirImessage7.ipa` 与 `com.local.airimessage7_1.0.0_iphoneos-arm.deb` 后逐项核查 `/var/mobile/Library/AirImessage7/airimessage7d.log` 与屏幕显示：
+
+1. **无图 `AirMathAttachment` 系统占位图风险（关键）**：实机验证 `imageForBounds:` 返回 `nil` 时，iOS 7.x TextKit `-[NSLayoutManager drawGlyphsForGlyphRange:atPoint:]` 原生 `orig` 是否会绘制系统默认“missing image”占位图标框（如出现需核查具体绘制行为并决定是否以 `drawAttachment:` 级联处理）。
+2. **`CKBalloonTextView` 与 `CKTextBalloonView` 宽度 ±1pt 一致性**：核对 `[BalloonMeasure]` 日志中 `CKTextBalloonView` 与 `CKBalloonTextView` `sizeThatFits:` 测得可用宽度是否一致，确保气泡宽高与换行无抖动/截断。
+3. **HTML 分支 `NSHTMLTextDocumentType` 主线程重入风险**：核查含轻量 HTML（如 `<b>...</b>`）消息在 `sizeThatFits:` 测量阶段触发 `NSHTMLTextDocumentType` 时的主线程嵌套 runloop 表现，确认无布局重入崩溃或卡死。
+4. **字体路径加载与矢量公式渲染**：核对 `[MathLayout]` 日志确认从 `/var/mobile/Library/AirImessage7/fonts/latinmodern-math.otf` 成功加载字体；验证蓝气泡白字 / 灰气泡深字对比度、行内基线对齐、独立公式居中/换行及 Emoji 混排位置（检查 `[MathDraw]` 日志与屏幕观感）。
+5. **横竖屏切换、滚动复用与 1GB 内存压力**：快速旋转横竖屏核查超宽公式等比缩放重排；连续发送/滚动 50+ 富文本与公式气泡后触发内存警告，核查 `[MathCache]` 清理日志与无残留旧公式现象。
+6. **长按复制与原生附件/配置会话隔离**：长按复制含公式气泡确认剪贴板还原为原始 Markdown/LaTeX（无 `U+FFFC`）；向 `config@airbanner7` 与 `config@airvoice7` 发送 JSON 确认保持纯文本、权限正常、无敏感配置落盘到长期缓存；发送原生图片附件确认不被富文本流程替换。
+7. **既有开关与输入提示真机复核**：连续点击桌面图标间隔 > 250ms 检查无启动动画/声音/角标变化及双态切换；未登录发送普通消息与配置消息核对 `CKTypingIndicatorLayer` / 原生输入气泡位置、键盘适配与撤回时机。
+
+---
+
+## 16. 已知限制与风险追踪
+
+- 仅支持 `iosMath 2.5.0` 内置常用 TeX/LaTeX 数学命令，不支持自定义宏（`\newcommand`）、TikZ、复杂化学式或外部宏包；超限或不支持命令安全回退原始 LaTeX。
+- 超宽公式在缩放比低于 `0.55` 时自动回退原始 LaTeX，保证可读性而非无限压扁。
+- 轻量 HTML 消息仍沿用 `NSHTMLTextDocumentType`，存在主线程嵌套 runloop 潜在风险（列为真机重点复核项）。
+- 本地环境下 `tsc --noEmit` 与 Windows 11 + WSL2 实机组合标记为 `BLOCKED`（由 GitHub Actions Ubuntu + Windows 双轨 CI 覆盖验证）。

@@ -51,10 +51,10 @@ jobs:
           CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
           gcc ${CFLAGS} -Isrc/imessage src/imessage/message_core.c tests/test_message_core.c -o "${ASAN_OUT}/test_message_core"
           "${ASAN_OUT}/test_message_core"
-          if [[ -f tests/test_richtext_core.c ]]; then
-            gcc ${CFLAGS} -Isrc/imessage src/imessage/richtext_core.c tests/test_richtext_core.c -o "${ASAN_OUT}/test_richtext_core"
-            "${ASAN_OUT}/test_richtext_core"
-          fi
+          gcc ${CFLAGS} -Isrc/richtext -Ivendor/md4c vendor/md4c/md4c.c vendor/md4c/entity.c src/richtext/air_markdown_core.c src/richtext/air_math_layout_core.c tests/test_richtext_core.c -lm -o "${ASAN_OUT}/test_richtext_core"
+          "${ASAN_OUT}/test_richtext_core"
+          gcc ${CFLAGS} -Isrc/richtext src/richtext/air_math_layout_core.c tests/test_math_layout_core.c -lm -o "${ASAN_OUT}/test_math_layout_core"
+          "${ASAN_OUT}/test_math_layout_core"
 
       - name: Verify repo conventions, PNG icons, Info.plist & TypeScript tooling
         run: node tests/test_repo_conventions.ts
@@ -165,6 +165,12 @@ jobs:
             "${INSP_DIR}/deb/usr/local/bin/${DAEMON_NAME}" ; do
             echo "--- otool -hv ${bin##*/} ---"
             "${OTOOL}" -hv "${bin}"
+            echo "--- otool -L ${bin##*/} ---"
+            "${OTOOL}" -L "${bin}"
+            if "${OTOOL}" -L "${bin}" | grep -qi "Carbon"; then
+              echo "ERROR: Forbidden Carbon.framework linkage in ${bin}" >&2
+              exit 1
+            fi
           done
 
       - name: Upload iOS 7 arm64 IPA, DEB & USB installer artifacts

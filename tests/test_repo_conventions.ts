@@ -302,18 +302,25 @@ function assertAppIconsValid(): void {
 }
 
 function assertProtocolAlignment(): void {
-  for (const expectedDir of ['imessage', 'daemon']) {
+  for (const expectedDir of ['imessage', 'daemon', 'richtext']) {
     const full = path.join(SRC_DIR, expectedDir);
     assert.ok(fs.existsSync(full) && fs.statSync(full).isDirectory(), `Missing expected src/${expectedDir}/ directory`);
   }
 
   const msgH = readText('src/imessage/message_core.h');
   for (const removed of ["bulletin","springboard"]) assert.ok(!fs.existsSync(path.join(SRC_DIR, removed)));
+  for (const removedFile of ['src/imessage/richtext_core.h', 'src/imessage/richtext_core.c']) {
+    assert.ok(!fs.existsSync(path.join(REPO_ROOT, removedFile)), `Legacy parser must be removed: ${removedFile}`);
+  }
   const msgM = readText('src/imessage/MessageHook.m');
   const app = readText('src/main.m');
   const icon = readText('src/imessage/IconHook.m');
   const typing = readText('src/imessage/TypingIndicator.m');
   const daemon = readText('src/daemon/main.m');
+  const textKitHooks = readText('src/richtext/AirTextKitHooks.m');
+  const richRenderer = readText('src/richtext/AirRichTextRenderer.m');
+  const mathAttach = readText('src/richtext/AirMathAttachment.m');
+
   assert.doesNotMatch(app + icon, /UIApplicationMain|AudioServicesPlaySystemSound|UIWindow|SBBanner/);
   assert.match(app, /notify_post\(APP_NOTIFY_PREFIX "\.toggle"/);
   assert.ok(icon.includes('APP_BUNDLE_ID') && icon.includes('reloadIconImagePurgingImageCache:'));
@@ -341,20 +348,89 @@ function assertProtocolAlignment(): void {
   assert.ok(msgM.includes('isAccountActive:'));
   assert.ok(msgM.includes('processMessageForSending:toChat:style:completionBlock:'));
 
-  assert.ok(msgM.includes('richtext_core.h'));
-  assert.ok(msgM.includes('CKTextBalloonView'));
-  assert.ok(msgM.includes('CKBalloonTextView'));
+  assert.ok(msgM.includes('../richtext/AirRichTextRenderer.h'));
+  assert.ok(msgM.includes('../richtext/AirTextKitHooks.h'));
+  assert.ok(!msgM.includes('richtext' + '_core.h'));
+  assert.ok(textKitHooks.includes('CKTextBalloonView'));
+  assert.ok(textKitHooks.includes('CKBalloonTextView'));
+  assert.ok(textKitHooks.includes('CKTextMessagePart'));
+  assert.ok(richRenderer.includes('AirRichTextIsProtectedConfigAccount'));
+  assert.match(mathAttach, /-\s*\(\s*UIImage\s*\*\s*\)\s*imageForBounds:[\s\S]*?return\s+nil\s*;/);
+
+  const requiredRichTextFiles = [
+    'src/richtext/AirRichTextTypes.h',
+    'src/richtext/air_markdown_core.h',
+    'src/richtext/air_markdown_core.c',
+    'src/richtext/air_math_layout_core.h',
+    'src/richtext/air_math_layout_core.c',
+    'src/richtext/AirMarkdownParser.h',
+    'src/richtext/AirMarkdownParser.m',
+    'src/richtext/AirMathRenderer.h',
+    'src/richtext/AirMathRenderer.m',
+    'src/richtext/AirMathAttachment.h',
+    'src/richtext/AirMathAttachment.m',
+    'src/richtext/AirMathDrawing.h',
+    'src/richtext/AirMathDrawing.m',
+    'src/richtext/AirRichTextCache.h',
+    'src/richtext/AirRichTextCache.m',
+    'src/richtext/AirTextKitHooks.h',
+    'src/richtext/AirTextKitHooks.m',
+    'src/richtext/AirRichTextRenderer.h',
+    'src/richtext/AirRichTextRenderer.m'
+  ];
+  for (const rel of requiredRichTextFiles) {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `Missing required richtext module: ${rel}`);
+  }
+
+  const requiredVendorFiles = [
+    'vendor/md4c/SOURCE.md',
+    'vendor/md4c/LICENSE',
+    'vendor/md4c/md4c.h',
+    'vendor/md4c/md4c.c',
+    'vendor/md4c/entity.h',
+    'vendor/md4c/entity.c',
+    'vendor/iosMath/SOURCE.md',
+    'vendor/iosMath/LICENSE',
+    'vendor/iosMath/fonts/latinmodern-math.otf',
+    'vendor/iosMath/fonts/latinmodern-math.plist',
+    'vendor/iosMath/lib/MTMathListBuilder.m',
+    'vendor/iosMath/render/internal/MTTypesetter.m'
+  ];
+  for (const rel of requiredVendorFiles) {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `Missing required vendor file: ${rel}`);
+  }
+  for (const forbiddenVendorDir of ['vendor/iosMath/iosMathTests', 'vendor/iosMath/MathExamples', 'vendor/md4c/test']) {
+    assert.ok(!fs.existsSync(path.join(REPO_ROOT, forbiddenVendorDir)), `Forbidden demo/test dir in vendor/: ${forbiddenVendorDir}`);
+  }
+
   assert.ok(msgM.includes('signed char *error'), 'CKConversation canSendWithError: must use signed char *error, never id *');
   assert.ok(!msgM.includes(', id *err'), 'MessageHook.m must not use bare id * under ARC for NSError** out params');
+
+  const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const forbiddenMathRender = /\b(Carbon\.framework|UIGraphicsBeginImageContext|UIGraphicsBeginImageContextWithOptions|UIGraphicsGetImageFromCurrentImageContext|CGBitmapContextCreate|UIWebView|WKWebView|MTMathUILabel)\b|<Carbon\//;
+  const oldParserPat = new RegExp('richtext' + '_core\\.[ch]');
+
   for (const srcFile of walkFiles(SRC_DIR, new Set())) {
     const srcContent = fs.readFileSync(srcFile, 'utf8');
     assert.ok(!srcContent.includes('object_setIvar'), `Forbidden unsafe object_setIvar in ${srcFile}`);
     assert.ok(!srcContent.includes('banner' + '.plist'), `Deprecated banner.plist reference must not appear in ${srcFile}`);
+    assert.ok(!srcContent.includes(', id *err'), `Forbidden bare id * under ARC in ${srcFile}`);
+    assert.ok(!oldParserPat.test(srcContent), `Legacy parser reference must not appear in ${srcFile}`);
+    if (srcFile.includes(`${path.sep}richtext${path.sep}`) || srcFile.endsWith(`${path.sep}MessageHook.m`)) {
+      const codeOnly = stripComments(srcContent);
+      const m = forbiddenMathRender.exec(codeOnly);
+      assert.ok(m === null, `Forbidden Carbon/bitmap/WebView token "${m?.[0]}" in ${srcFile}`);
+      if (srcFile.includes(`${path.sep}richtext${path.sep}`)) {
+        const noSig = codeOnly.replace(/-\s*\(\s*(?:nullable\s+)?UIImage\s*\*\s*\)\s*imageForBounds\s*:/g, '');
+        assert.ok(!/\bUIImage\b/.test(noSig), `Forbidden UIImage usage in pure-vector ${srcFile}`);
+      }
+    }
   }
 
-
-  /* Ensure deprecated virtual handles are completely removed */
+  /* Ensure deprecated virtual handles and old brand names are completely removed */
   const bannedHandles = ['-' + 'banner', 'bot' + '@local'];
+  const oldBrandA = 'IM' + 'Bridge';
+  const oldBrandB = 'IM ' + 'Bridge';
   const scanDirs = [
     SRC_DIR,
     path.join(REPO_ROOT, 'tests'),
@@ -363,10 +439,12 @@ function assertProtocolAlignment(): void {
   ];
   for (const dir of scanDirs) {
     for (const fpath of walkFiles(dir, new Set())) {
-      const lower = fs.readFileSync(fpath, 'utf8').toLowerCase();
+      const raw = fs.readFileSync(fpath, 'utf8');
+      const lower = raw.toLowerCase();
       for (const banned of bannedHandles) {
         assert.ok(!lower.includes(banned), `Deprecated handle "${banned}" must not appear in ${fpath}`);
       }
+      assert.ok(!raw.includes(oldBrandA) && !raw.includes(oldBrandB), `Legacy brand name must not appear in ${fpath}`);
     }
   }
 }

@@ -1,6 +1,71 @@
 # AirImessage7
 
-越狱 iOS 7 arm64 的本地信息工具。安装 IPA 和 DEB 后，点击桌面图标切换开关。保留未登录时使用「信息」的本地会话、发送回执和富文本显示。未登录时的本地已送达标记不代表 Apple 服务器已投递。
+越狱 iOS 7 arm64 的本地信息工具。安装 IPA 和 DEB 后，点击桌面图标切换开关。保留未登录时使用「信息」的本地会话、发送回执以及原生气泡内的 Markdown 与 LaTeX 矢量数学公式显示。未登录时的本地已送达标记不代表 Apple 服务器已投递。
+
+## Markdown 与 LaTeX 数学公式渲染
+
+仅在 `MobileSMS` 进程中启用富文本与数学排版（`SpringBoard` 与 `imagent` 不初始化任何排版引擎、字体或 TextKit Hook），并且仅对普通消息生效：
+
+- **配置会话保护**：`config@airbanner7` 与 `config@airvoice7` 会话始终保持纯文本显示，不进入 Markdown/数学解析与长期缓存，避免配置 JSON 被改写或残留。
+- **原生内容保护**：普通无标记文本走快速路径零开销透传；带原生图片/媒体附件的消息保持原样；长按复制优先还原原始 Markdown / LaTeX 文本，不输出 `U+FFFC` 占位符。
+
+### 支持的 Markdown 语法
+
+由固定版本的 `md4c`（GFM + LaTeX 扩展）解析并直接映射为原生 `NSAttributedString`：
+
+- 标题 `H1` ~ `H6`
+- **粗体**、*斜体*、***粗斜体***、~~删除线~~、反斜杠转义
+- 行内代码 `` `code` `` 与多行围栏代码块 ```` ``` ````（等宽字体与自适应浅底色）
+- 引用与嵌套引用（`>`）
+- 无序列表、有序列表、任务列表与嵌套列表
+- 超链接 `[文本](https://...)`（保留原生气泡链接交互）
+- 分隔线（`---`）
+- GFM 表格（常规列宽使用原生 `NSTextTab` 制表位排版，超宽或多列表格自动退化为可读多行卡片布局，绝不转为图片）
+- 中英文与 Emoji 混排（精确 UTF-8 / UTF-16 索引映射）
+- 轻量安全 HTML 过滤（剔除 `<script>`、`<iframe>`、`<object>`、`<embed>`、`<img>`、`on*`、`javascript:`/`data:` 及外部样式 URL）
+
+### 支持的 LaTeX 数学公式语法
+
+- **行内公式**：`$E=mc^2$` 或 `\(a^2 + b^2 = c^2\)`
+- **独立公式**：`$$\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$` 或 `\[\int_0^{\infty} e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}\]`
+- **常用数学结构**：上下标、分式（`\frac`）、根号（`\sqrt`）、求和/积分/极限（`\sum`、`\int`、`\lim`）、希腊字母、算子与矩阵（`\begin{pmatrix}...\end{pmatrix}` 等）
+- **防误判与安全回退**：
+  - 代码块、行内代码、转义 `\$`、常见货币金额（`$5`、`$10`、`$100`）及 JSON 对象不会被误判为数学公式；
+  - 未闭合公式、不支持的宏命令、超出复杂度保护阈值（单公式最大 2048 字节、单条消息最多 64 个公式、嵌套深度 ≤ 16、矩阵 ≤ 10×10 且单元格 ≤ 64）或字体不可用时，安全回退为原始 LaTeX 文本，绝不导致 `MobileSMS` 崩溃；
+  - 超宽公式按气泡实际可用宽度等比缩放并同步更新 `width`/`ascent`/`descent`；当缩放比低于最小可读阈值 `0.55` 时自动回退原文，不横向压扁或裁剪。
+
+### 纯矢量渲染架构（零位图、零 Carbon）
+
+```text
+原始消息 (CKTextBalloonView / CKBalloonTextView)
+  ├─ 配置会话 / 原生媒体附件 / 纯文本 ──► 直接透传
+  └─ AirRichTextRenderer（三级有界 NSCache + 内存警告自动清理）
+       └─ AirMarkdownParser (md4c v0.6.0)
+            └─ AirMathRenderer (iosMath 2.5.0: MTMathListBuilder -> MTMathList -> MTTypesetter -> MTMathListDisplay)
+                 └─ AirMathAttachment (NSTextAttachment, imageForBounds: 恒返回 nil)
+                      └─ AirMathDrawing (NSLayoutManager drawGlyphsForGlyphRange:atPoint: 直接 CGContext 矢量绘制)
+```
+
+- 气泡测量（`sizeThatFits:`）与最终显示（`setAttributedText:` / `prepareForDisplay`）共享同一可用宽度与排版结果，`prepareForReuse` 清理复用状态。
+- 仅对属于 `CKBalloonTextView` 的 `NSLayoutManager` 实例启用矢量绘制，不影响输入框或搜索框；绘制时通过 `CGContextSaveGState` / 平移至真实基线 / 单次 Y 轴翻转 / 局部偏移调用 `[display draw:ctx]`，不修改共享缓存对象的 `position`。
+- 数学字体 `latinmodern-math.otf` 与 OpenType 数学度量表 `latinmodern-math.plist` 随 DEB 安装到 `/var/mobile/Library/AirImessage7/fonts/`（权限 `0644`），在 `MobileSMS` 进程内直接按路径加载，不依赖 `MobileSMS` `mainBundle` 或 IPA 启动，也不向系统注册全局字体。
+
+### 第三方依赖与许可证
+
+| 组件 | 上游仓库 | 固定版本 / Commit SHA | 许可证 | 说明 |
+| --- | --- | --- | --- | --- |
+| `md4c` | `https://github.com/mity/md4c` | `v0.6.0` (`7fc1815a5eeba2af7d6120a76202bf59f3b6e6e4`) | MIT（`vendor/md4c/LICENSE`） | 仅纳入核心 C 解析器，零修改，离线编译 |
+| `iosMath` | `https://github.com/kostub/iosMath` | `2.5.0` (`838cddc01fdd67efd530f8bb67959ad2715f9b06`) | MIT（`vendor/iosMath/LICENSE`） | 仅纳入 10 个核心矢量排版 `.m` 文件，含最小 iOS 7 / `-fno-objc-exceptions` / 纯 `CGContext` 移植补丁（详见 `vendor/iosMath/SOURCE.md`） |
+| `Latin Modern Math` | 随 `iosMath 2.5.0` 配套分发 | 字体 `v1.959` + 度量表 schema `1.4` | GUST Font License / LPPL（`vendor/iosMath/fonts/GUST-FONT-LICENSE.txt`） | 安装至 `/var/mobile/Library/AirImessage7/fonts/` |
+
+### 富文本诊断日志与已知限制
+
+- 诊断日志统一写入 `/var/mobile/Library/AirImessage7/airimessage7d.log`，使用标签 `[RichText]`、`[Markdown]`、`[MathParser]`、`[MathLayout]`、`[MathAttachment]`、`[MathDraw]`、`[BalloonMeasure]`、`[MathCache]`，仅记录类名、方法签名、命中计数、尺寸度量与回退原因，**绝不输出完整消息正文或配置 JSON**。
+- 如需关闭富文本诊断日志，可在设备创建 `/var/mobile/Library/AirImessage7/richtext_diag` 并写入 `0`（写入 `1` 或删除文件恢复开启）。
+- **已知限制**：
+  - 仅支持 `iosMath` 内置的常用 TeX/LaTeX 数学命令，不支持自定义宏（`\newcommand`）、TikZ、复杂化学式或外部宏包（遇不支持语法时安全回退原文）；
+  - 轻量 HTML 消息分支仍沿用 UIKit `NSHTMLTextDocumentType` 在主线程导入，可能于气泡测量（`sizeThatFits:`）期间触发嵌套 runloop，存在布局重入风险，已列为真机重点复核项；
+  - iOS 7.x 真机上的气泡视觉对齐、横竖屏切换、滚动帧率与零图像附件渲染细节以实机复核为准（详见 `test_report.md`）。
 
 ## 配置会话
 
@@ -22,7 +87,7 @@
 
 更新时请同时安装 IPA 和 DEB，并确保 SpringBoard 已重新加载。单个插件按进程分工，SpringBoard 只负责拦截本应用启动和刷新图标。IPA 备用入口只发送通知，不创建窗口、播放声音或更改角标。守护进程是开关状态的唯一写入者，保存成功才通知刷新。没有横幅定制或 BulletinBoard 插件。
 
-日志文件为 `/var/mobile/Library/AirImessage7/airimessage7d.log`。检查 `hook` 的方法签名与安装结果，点击图标后检查 `icon tap blocked` 与 `icon loaded`。发送消息后检查 `typing send`、`typing support`、`native cell visible` 或 `native layer attached`，再检查 `typing end`。配置回复若记录 `typing timeout`，说明没有及时收到撤回通知。图层挂载日志不能代替真机视觉检查。
+日志文件为 `/var/mobile/Library/AirImessage7/airimessage7d.log`。检查 `hook` 的方法签名与安装结果，点击图标后检查 `icon tap blocked` 与 `icon loaded`。发送消息后检查 `typing send`、`typing support`、`native cell visible` 或 `native layer attached`，再检查 `typing end`。配置回复若记录 `typing timeout`，说明没有及时收到撤回通知。富文本与公式渲染问题可检索 `[RichText]`、`[MathLayout]`、`[MathDraw]` 与 `[BalloonMeasure]`。图层与绘制日志不能代替真机视觉检查。
 
 ## 构建配置
 
@@ -89,7 +154,7 @@ Windows 下在 PowerShell 中运行 `npm run build:ios7`。Node.js 只需装在 
 
 | 命令 | 等价 `make` 命令 | 说明 |
 | :--- | :--- | :--- |
-| `npm test` | `make test` | **Track 1**：在 Windows 11 上先于宿主机原生运行 `tests/test_repo_conventions.ts`，随后自动探测 WSL2 编译运行全部 C 核心单测（`test_message_core`、`test_richtext_core`）；在 Linux/macOS 上直接执行 `make -C tests test`（支持 `CC=clang`）。 |
+| `npm test` | `make test` | **Track 1**：在 Windows 11 上先于宿主机原生运行 `tests/test_repo_conventions.ts`，随后自动探测 WSL2 编译运行全部 C 核心单测（`test_message_core`、`test_richtext_core` 等 7 组自动化与压力测试）；在 Linux/macOS 上直接执行 `make -C tests test`（支持 `CC=clang`）。 |
 | `npm run test:conventions` | — | 仅在当前宿主机运行规范、扁平目录、`Info.plist` 与 10 张双态 PNG 图标校验（也可执行 `node tests/run-tests.ts --conventions-only`，无需 WSL）。 |
 | `npm run build:ios7`（或 `npm run build`） | `make build` | **Track 2**：通过 `node scripts/build-ios7.ts` 自举检测并调用沙盒外置构建（`TARGET=iphone:clang:11.4:7.0`，`ARCHS=arm64`），生成 `dist/AirImessage7.ipa`、`dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb` 并拷贝 `dist/install-ipa-deb.ts`，不污染 `src/`。 |
 | `npm run verify` | `make verify` | 一键顺序执行 Track 1 测试 + Track 2 编译打包 + `verify-packages.ts` 全量校验。 |
@@ -102,13 +167,14 @@ Windows 下在 PowerShell 中运行 `npm run build:ios7`。Node.js 只需装在 
 
 1. `dist/AirImessage7.ipa`
    - Bundle ID：`com.local.airimessage7`（可执行名 `AirImessage7`，桌面显示名 `Air iMessage`，`MinimumOSVersion=7.0`，`UIApplicationExitsOnSuspend=true`）
-   - 内含 `Payload/AirImessage7.app/AirImessage7`（`arm64` 可执行文件）、`Info.plist` 及 10 张双态图标 PNG。
+   - 内含 `Payload/AirImessage7.app/AirImessage7`（`arm64` 可执行文件）、`Info.plist` 及 10 张双态图标 PNG（不含数学字体）。
 2. `dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb`
    - 包名：`com.local.airimessage7`（版本 `1.0.0`，架构 `iphoneos-arm`，依赖 `mobilesubstrate`，含 `Conflicts: com.local.imagentbridge` / `Replaces: com.local.imagentbridge` 实现旧版平滑替换）
    - 安装内容：
      - `/Library/MobileSubstrate/DynamicLibraries/AirImessage7.{dylib,plist}`
      - `/usr/local/bin/airimessage7d`（内嵌 Bundle ID：`com.airimessage7.daemon`）
      - `/Library/LaunchDaemons/com.airimessage7.daemon.plist`（Label：`com.airimessage7.daemon`）
+     - `/var/mobile/Library/AirImessage7/fonts/latinmodern-math.{otf,plist}`（数学字体与 OpenType 数学度量表，权限 `0644`）
 3. `dist/install-ipa-deb.ts`
    - 与安装包同目录分发的零依赖一键安装脚本，下载 CI Artifact 解压后可直接运行 `node install-ipa-deb.ts`。
 4. `dist/uninstall-ipa-deb.ts` 支持 `both`、`ipa`、`deb`，默认保留配置。
@@ -117,9 +183,9 @@ Windows 下在 PowerShell 中运行 `npm run build:ios7`。Node.js 只需装在 
 
 仓库已配置 `.github/workflows/test.yml`（`Dual-Track Verification & iOS 7 arm64 Build`，Node.js 24），在推送到 `main` / `feat/**`、创建或更新 Pull Request、或手动触发 `workflow_dispatch` 时自动运行：
 
-- **Track 1: Unit & Architecture Tests (Ubuntu)**：执行目录与隔离检查、GCC / Clang 双编译器单测、ASan + UBSan 内存检查、`node tests/test_repo_conventions.ts` 以及 TypeScript 类型检查；
+- **Track 1: Unit & Architecture Tests (Ubuntu)**：执行目录与隔离检查、GCC / Clang 双编译器单测（含 7 组 Markdown/LaTeX/排版尺寸/业务隔离/压力测试）、ASan + UBSan 内存检查、`node tests/test_repo_conventions.ts` 以及 TypeScript 类型检查；
 - **Track 1: Windows 11 Host Tooling & Typecheck (Windows)**：在 `windows-latest` 上验证 `node tests/run-tests.ts --conventions-only`、`node tests/test_repo_conventions.ts` 与 TypeScript 类型检查；
-- **Track 2: iOS 7 arm64 Theos IPA + DEB Build (Ubuntu)**：自动缓存并装配 Theos + `iOSToolchain-x86_64` + `iPhoneOS11.4.sdk`，运行 `node scripts/build-ios7.ts`、`node scripts/verify-packages.ts` 与 `otool -hv`，并上传 Workflow Artifact **`airimessage7-ios7-arm64-packages`**（内含 `AirImessage7.ipa`、`com.local.airimessage7_1.0.0_iphoneos-arm.deb` 、`install-ipa-deb.ts` 与 `uninstall-ipa-deb.ts`，解压后位于同一目录），可直接从 Actions 页面下载安装。
+- **Track 2: iOS 7 arm64 Theos IPA + DEB Build (Ubuntu)**：自动缓存并装配 Theos + `iOSToolchain-x86_64` + `iPhoneOS11.4.sdk`，运行 `node scripts/build-ios7.ts`、`node scripts/verify-packages.ts` 与 `otool -hv`/`-L`（校验 `arm64`、`minOS=7.0`、零 `Carbon.framework`、零位图公式符号、DEB 字体权限与路径），并上传 Workflow Artifact **`airimessage7-ios7-arm64-packages`**（内含 `AirImessage7.ipa`、`com.local.airimessage7_1.0.0_iphoneos-arm.deb` 、`install-ipa-deb.ts` 与 `uninstall-ipa-deb.ts`，解压后位于同一目录），可直接从 Actions 页面下载安装。
 
 ---
 

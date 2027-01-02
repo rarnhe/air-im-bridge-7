@@ -88,9 +88,11 @@ function runOnWindows(conventionsOnly: boolean): number {
     '  TMP_TEST_DIR="/tmp/airimessage7_tests"',
     '  mkdir -p "${TMP_TEST_DIR}"',
     '  "${CC_BIN}" -std=c99 -Wall -Wextra -Werror -O2 -I"${REPO_ROOT}/src/imessage" "${REPO_ROOT}/src/imessage/message_core.c" "${REPO_ROOT}/tests/test_message_core.c" -o "${TMP_TEST_DIR}/test_message_core"',
-    '  "${CC_BIN}" -std=c99 -Wall -Wextra -Werror -O2 -I"${REPO_ROOT}/src/imessage" "${REPO_ROOT}/src/imessage/richtext_core.c" "${REPO_ROOT}/tests/test_richtext_core.c" -o "${TMP_TEST_DIR}/test_richtext_core"',
+    '  "${CC_BIN}" -std=c99 -Wall -Wextra -Werror -O2 -I"${REPO_ROOT}/src/richtext" -I"${REPO_ROOT}/vendor/md4c" "${REPO_ROOT}/vendor/md4c/md4c.c" "${REPO_ROOT}/vendor/md4c/entity.c" "${REPO_ROOT}/src/richtext/air_markdown_core.c" "${REPO_ROOT}/src/richtext/air_math_layout_core.c" "${REPO_ROOT}/tests/test_richtext_core.c" -lm -o "${TMP_TEST_DIR}/test_richtext_core"',
+    '  "${CC_BIN}" -std=c99 -Wall -Wextra -Werror -O2 -I"${REPO_ROOT}/src/richtext" "${REPO_ROOT}/src/richtext/air_math_layout_core.c" "${REPO_ROOT}/tests/test_math_layout_core.c" -lm -o "${TMP_TEST_DIR}/test_math_layout_core"',
     '  "${TMP_TEST_DIR}/test_message_core"',
     '  "${TMP_TEST_DIR}/test_richtext_core"',
+    '  "${TMP_TEST_DIR}/test_math_layout_core"',
     'else',
     '  make -C "${REPO_ROOT}/tests" test CC="${CC_BIN}"',
     'fi'

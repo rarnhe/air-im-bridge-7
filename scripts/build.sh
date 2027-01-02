@@ -163,16 +163,58 @@ BUILD_ROOT="$(mktemp -d /tmp/airimessage7-build.XXXXXX)"
 trap 'rm -rf "${BUILD_ROOT}"' EXIT
 
 STAGE_SRC="${BUILD_ROOT}/src"
-mkdir -p "${STAGE_SRC}" "${OUT_DIR}"
+STAGE_VENDOR="${BUILD_ROOT}/vendor"
+mkdir -p "${STAGE_SRC}" "${OUT_DIR}" \
+    "${STAGE_VENDOR}/md4c" \
+    "${STAGE_VENDOR}/iosMath/lib" \
+    "${STAGE_VENDOR}/iosMath/render/internal"
 
 # Copy src/ to out-of-tree build directory so workspace src/ never gets nested .theos/ or obj/ dirs
 cp -a "${REPO_ROOT}/src/." "${STAGE_SRC}/"
 cp -a "${REPO_ROOT}/Resources" "${STAGE_SRC}/Resources"
+
+# Copy only required md4c and iosMath core files to sandbox vendor/ (never bundle vendor/ wholesale into packages)
+cp -f \
+    "${REPO_ROOT}/vendor/md4c/md4c.c" \
+    "${REPO_ROOT}/vendor/md4c/md4c.h" \
+    "${REPO_ROOT}/vendor/md4c/entity.c" \
+    "${REPO_ROOT}/vendor/md4c/entity.h" \
+    "${STAGE_VENDOR}/md4c/"
+cp -f \
+    "${REPO_ROOT}/vendor/iosMath/lib/MTMathAtomFactory.h" \
+    "${REPO_ROOT}/vendor/iosMath/lib/MTMathAtomFactory.m" \
+    "${REPO_ROOT}/vendor/iosMath/lib/MTMathList.h" \
+    "${REPO_ROOT}/vendor/iosMath/lib/MTMathList.m" \
+    "${REPO_ROOT}/vendor/iosMath/lib/MTMathListBuilder.h" \
+    "${REPO_ROOT}/vendor/iosMath/lib/MTMathListBuilder.m" \
+    "${REPO_ROOT}/vendor/iosMath/lib/MTUnicode.h" \
+    "${REPO_ROOT}/vendor/iosMath/lib/MTUnicode.m" \
+    "${STAGE_VENDOR}/iosMath/lib/"
+cp -f \
+    "${REPO_ROOT}/vendor/iosMath/render/MTConfig.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/MTFont.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/MTFont.m" \
+    "${REPO_ROOT}/vendor/iosMath/render/MTFontManager.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/MTFontManager.m" \
+    "${REPO_ROOT}/vendor/iosMath/render/MTMathListDisplay.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/MTMathListDisplay.m" \
+    "${REPO_ROOT}/vendor/iosMath/render/UIColor+HexString.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/UIColor+HexString.m" \
+    "${STAGE_VENDOR}/iosMath/render/"
+cp -f \
+    "${REPO_ROOT}/vendor/iosMath/render/internal/MTFont+Internal.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/internal/MTFontMathTable.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/internal/MTFontMathTable.m" \
+    "${REPO_ROOT}/vendor/iosMath/render/internal/MTMathListDisplayInternal.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/internal/MTTypesetter.h" \
+    "${REPO_ROOT}/vendor/iosMath/render/internal/MTTypesetter.m" \
+    "${STAGE_VENDOR}/iosMath/render/internal/"
+
 # Embed exact UTF-8 bytes without requiring Node inside WSL.
 bash -s -- "${STAGE_SRC}/daemon/config.js" < <(tr -d '\r' < "${REPO_ROOT}/scripts/embed-config.sh") > "${STAGE_SRC}/daemon/config.inc"
 
 # Strip any CRLF line endings from Windows checkouts inside the sandbox only
-find "${STAGE_SRC}" -type f \( -name "Makefile" -o -name "*.mk" -o -name "*.m" -o -name "*.h" -o -name "*.c" -o -name "*.plist" -o -name "control" -o -name "*.sh" \) -exec sed -i 's/\r$//' {} +
+find "${STAGE_SRC}" "${STAGE_VENDOR}" -type f \( -name "Makefile" -o -name "*.mk" -o -name "*.m" -o -name "*.h" -o -name "*.c" -o -name "*.plist" -o -name "control" -o -name "*.sh" \) -exec sed -i 's/\r$//' {} +
 
 echo "==> Building iOS ${MIN_IOS} ${APP_ARCHS} targets via Theos (THEOS=${THEOS})..."
 make -C "${STAGE_SRC}" stage \
@@ -207,12 +249,16 @@ rm -f "${IPA_PATH}"
 )
 echo "==> Built IPA: ${IPA_PATH}"
 
-# 2. Package jailbreak .deb (MobileSubstrate tweak + daemon + LaunchDaemon plist)
+# 2. Package jailbreak .deb (MobileSubstrate tweak + daemon + LaunchDaemon plist + math fonts)
 DEB_WORK="${BUILD_ROOT}/deb_work"
-mkdir -p "${DEB_WORK}/DEBIAN"
+mkdir -p "${DEB_WORK}/DEBIAN" "${DEB_WORK}${RUNTIME_DIR}/fonts"
 
 cp -a "${THEOS_STAGE}/." "${DEB_WORK}/"
 rm -rf "${DEB_WORK}/Applications"
+
+# Install isolated math font and metrics table into manifest-derived RUNTIME_DIR/fonts/ (never inside IPA mainBundle)
+cp -f "${REPO_ROOT}/vendor/iosMath/fonts/latinmodern-math.otf" "${DEB_WORK}${RUNTIME_DIR}/fonts/latinmodern-math.otf"
+cp -f "${REPO_ROOT}/vendor/iosMath/fonts/latinmodern-math.plist" "${DEB_WORK}${RUNTIME_DIR}/fonts/latinmodern-math.plist"
 
 # Normalize permissions inside deb staging root
 find "${DEB_WORK}" -type d -exec chmod 0755 {} +
@@ -220,6 +266,8 @@ chmod 0755 "${DEB_WORK}/usr/local/bin/${DAEMON_NAME}"
 chmod 0755 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.dylib"
 chmod 0644 "${DEB_WORK}/Library/MobileSubstrate/DynamicLibraries/${TWEAK_ID}.plist"
 chmod 0644 "${DEB_WORK}/Library/LaunchDaemons/${DAEMON_LABEL}.plist"
+chmod 0644 "${DEB_WORK}${RUNTIME_DIR}/fonts/latinmodern-math.otf"
+chmod 0644 "${DEB_WORK}${RUNTIME_DIR}/fonts/latinmodern-math.plist"
 
 INSTALLED_SIZE="$(du --exclude=DEBIAN -ks "${DEB_WORK}" | cut -f1)"
 cp -f "${STAGE_SRC}/control" "${DEB_WORK}/DEBIAN/control"
@@ -243,7 +291,7 @@ rm -f \
     /Library/MobileSubstrate/DynamicLibraries/ImagentMessage.plist
 rm -rf /System/Library/BulletinBoardPlugins/MessageBulletin.bundle
 
-mkdir -p ${RUNTIME_DIR}
+mkdir -p ${RUNTIME_DIR}/fonts
 if [ ! -f ${RUNTIME_DIR}/state ] && [ -f /var/mobile/MessageBridge/.state ]; then
     cp -f /var/mobile/MessageBridge/.state ${RUNTIME_DIR}/state 2>/dev/null || true
 fi
@@ -251,8 +299,8 @@ if [ ! -f ${RUNTIME_DIR}/state ]; then
     printf "0" > ${RUNTIME_DIR}/state
 fi
 chown -R mobile:mobile ${RUNTIME_DIR} 2>/dev/null || true
-chmod 0755 ${RUNTIME_DIR} 2>/dev/null || true
-chmod 0644 ${RUNTIME_DIR}/state 2>/dev/null || true
+chmod 0755 ${RUNTIME_DIR} ${RUNTIME_DIR}/fonts 2>/dev/null || true
+chmod 0644 ${RUNTIME_DIR}/state ${RUNTIME_DIR}/fonts/latinmodern-math.otf ${RUNTIME_DIR}/fonts/latinmodern-math.plist 2>/dev/null || true
 chown root:wheel \
     /Library/LaunchDaemons/${DAEMON_LABEL}.plist \
     /usr/local/bin/${DAEMON_NAME} \
