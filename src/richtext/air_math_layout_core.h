@@ -150,6 +150,13 @@ bool air_math_drawing_should_render_glyph(size_t glyph_idx,
 
 double air_math_resolve_glyph_baseline_y(double glyph_loc_y, double math_ascent);
 
+double air_math_compute_clamped_baseline_y(double line_top,
+                                           double used_line_height,
+                                           double glyph_loc_y,
+                                           double math_ascent,
+                                           double math_descent,
+                                           bool is_display_mode);
+
 bool air_richtext_should_clamp_top_alignment_inset(bool is_rendered_richtext,
                                                    double first_line_max_font_size,
                                                    double base_font_size,

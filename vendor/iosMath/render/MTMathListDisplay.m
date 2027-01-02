@@ -84,7 +84,10 @@
 
 - (void)dealloc
 {
-    CFRelease(_line);
+    if (_line) {
+        CFRelease(_line);
+        _line = NULL;
+    }
 }
 
 - (void)draw:(CGContextRef)context

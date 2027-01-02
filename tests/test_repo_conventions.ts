@@ -356,12 +356,21 @@ function assertProtocolAlignment(): void {
   assert.ok(textKitHooks.includes('CKTextMessagePart'));
   assert.ok(textKitHooks.includes('air_richtext_adjust_top_alignment_inset'));
   assert.ok(textKitHooks.includes('AirClearBalloonLayoutManagerState'));
+  assert.ok(!textKitHooks.includes('messageForBalloonView:'), 'AirTextKitHooks.m must never call unsafe messageForBalloonView:');
+  assert.ok(textKitHooks.includes('clipsToBounds = NO'), 'AirTextKitHooks.m must disable clipsToBounds on rendered richtext balloon text views');
+  assert.ok(textKitHooks.includes('contentOffset = CGPointZero'), 'AirTextKitHooks.m must reset non-scrolling contentOffset');
   assert.ok(richRenderer.includes('AirRichTextIsProtectedConfigAccount'));
   const mathDrawing = readText('src/richtext/AirMathDrawing.m');
   assert.ok(mathDrawing.includes('air_math_drawing_should_allow_layout_manager'));
   assert.ok(mathDrawing.includes('air_math_drawing_should_render_glyph'));
-  assert.ok(mathDrawing.includes('air_math_resolve_glyph_baseline_y'));
+  assert.ok(mathDrawing.includes('air_math_compute_clamped_baseline_y'));
+  assert.ok(mathDrawing.includes('lineFragmentUsedRectForGlyphAtIndex:'));
+  assert.ok(mathDrawing.includes('[NSThread isMainThread]'));
+  assert.ok(mathDrawing.includes('rangeOfString:@"\\uFFFC"'));
   assert.ok(mathDrawing.includes('AirMathDrawingClearLayoutManagerState'));
+  const mtListDisplay = readText('vendor/iosMath/render/MTMathListDisplay.m');
+  assert.match(mtListDisplay, /-\s*\(\s*void\s*\)\s*dealloc[\s\S]*?if\s*\(\s*_line\s*\)\s*\{\s*CFRelease\(_line\);\s*_line\s*=\s*NULL;/);
+  assert.ok(typing.includes('ReleaseMessage(NO)') && typing.includes('controller.view.window'));
   assert.match(mathAttach, /-\s*\(\s*UIImage\s*\*\s*\)\s*imageForBounds:[\s\S]*?return\s+nil\s*;/);
 
   const requiredRichTextFiles = [

@@ -294,6 +294,26 @@ static void test_vector_drawing_gates_and_top_inset_clamp(void) {
     assert(near_eq(air_math_resolve_glyph_baseline_y(0.0, 0.0), 0.0, 1e-9));
     assert(near_eq(air_math_resolve_glyph_baseline_y(NAN, -1.0), 0.0, 1e-9));
 
+    /* IMG_1498 Problem 1: Clamped baseline Y prevents downward overlap on large-descent & display math */
+    /* Display mode centers inside used_line_height regardless of oversized glyph_loc_y */
+    assert(near_eq(air_math_compute_clamped_baseline_y(100.0, 56.0, 54.0, 20.0, 18.0, true), 129.0, 1e-9));
+    assert(near_eq(air_math_compute_clamped_baseline_y(100.0, 38.0, 37.0, 20.0, 18.0, true), 120.0, 1e-9));
+    assert(near_eq(air_math_compute_clamped_baseline_y(100.0, 30.0, 29.0, 20.0, 18.0, true), 120.0, 1e-9));
+
+    /* Inline mode preserves normal alignment when inside [line_top + ascent, line_top + used_h - descent] */
+    assert(near_eq(air_math_compute_clamped_baseline_y(50.0, 20.0, 14.0, 12.0, 2.0, false), 64.0, 1e-9));
+    /* Inline mode clamps down oversized glyph_loc_y (e.g. \sum pushed to bottom of line) */
+    assert(near_eq(air_math_compute_clamped_baseline_y(50.0, 26.0, 25.0, 14.0, 10.0, false), 66.0, 1e-9));
+    /* Inline mode clamps up undersized glyph_loc_y to at least line_top + ascent */
+    assert(near_eq(air_math_compute_clamped_baseline_y(50.0, 26.0, 6.0, 14.0, 10.0, false), 64.0, 1e-9));
+    /* Inline mode with glyph_loc_y <= 0.01 falls back to math_ascent cleanly */
+    assert(near_eq(air_math_compute_clamped_baseline_y(50.0, 26.0, 0.0, 14.0, 10.0, false), 64.0, 1e-9));
+    /* Tight inline line (used_line_height < ascent + descent) pins top at line_top */
+    assert(near_eq(air_math_compute_clamped_baseline_y(50.0, 18.0, 17.0, 14.0, 10.0, false), 64.0, 1e-9));
+    /* Non-finite inputs stay finite */
+    double bad_base = air_math_compute_clamped_baseline_y(NAN, NAN, NAN, 14.0, 6.0, false);
+    assert(isfinite(bad_base) && near_eq(bad_base, 14.0, 1e-9));
+
     /* Bug 2: First-line heading / math attachment top alignment inset clamping */
     assert(air_richtext_should_clamp_top_alignment_inset(false, 20.0, 16.0, true) == false);
     assert(air_richtext_should_clamp_top_alignment_inset(true, 16.0, 16.0, false) == false);

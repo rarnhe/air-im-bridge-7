@@ -399,8 +399,8 @@ static void AirAppendInlineTextSegment(NSMutableAttributedString *outAttr,
         if (mr.isDisplay) {
             NSMutableParagraphStyle *dispStyle = [[NSMutableParagraphStyle alloc] init];
             dispStyle.alignment = NSTextAlignmentCenter;
-            dispStyle.paragraphSpacingBefore = 4.0;
-            dispStyle.paragraphSpacing = 4.0;
+            dispStyle.paragraphSpacingBefore = 6.0;
+            dispStyle.paragraphSpacing = 6.0;
             NSRange dispRange = NSMakeRange(attStart, outAttr.length - attStart);
             if (dispRange.length > 0) {
                 [outAttr addAttribute:NSParagraphStyleAttributeName value:dispStyle range:dispRange];
@@ -725,8 +725,9 @@ static void AirAppendInlineTextSegment(NSMutableAttributedString *outAttr,
 
                 {
                     NSMutableParagraphStyle *pStyle = [[NSMutableParagraphStyle alloc] init];
+                    pStyle.minimumLineHeight = ceil(hFont.lineHeight + 4.0);
                     pStyle.paragraphSpacingBefore = (i == 0) ? 0.0 : 4.0;
-                    pStyle.paragraphSpacing = 3.0;
+                    pStyle.paragraphSpacing = 5.0;
                     if (blk->quote_depth > 0) {
                         pStyle.firstLineHeadIndent = (CGFloat)(blk->quote_depth * 10);
                         pStyle.headIndent = (CGFloat)(blk->quote_depth * 10);

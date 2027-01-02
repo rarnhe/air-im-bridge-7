@@ -42,7 +42,7 @@
   - `src/richtext/` 与 `vendor/iosMath/` 除 `NSTextAttachmentContainer` 协议方法签名 `- (UIImage *)imageForBounds:` 外零 `UIImage` 使用，且 `AirMathAttachment.m` 内 `imageForBounds:` 实测强制 `return nil;`；
   - 全仓零 `object_setIvar`、零裸 `id *`、`src/imessage/richtext_core.{h,c}` 已彻底删除、零旧品牌名残留。
 - **二进制 Mach-O 与 `otool -L` 检查**：
-  - `AirImessage7.dylib`（698,544 B）：`MH_MAGIC_64` / `ARM64` / `DYLIB`，`minOS=7.0`，`dylibs=9`，链接 `CoreText.framework/CoreText`、`CoreGraphics`、`UIKit`、`Foundation`、`QuartzCore`、`CydiaSubstrate`、`libobjc`、`libSystem`，**`otool -L` 与 `LC_LOAD_DYLIB` 均零 `Carbon`、零 `WebKit`**；
+  - `AirImessage7.dylib`（715,808 B）：`MH_MAGIC_64` / `ARM64` / `DYLIB`，`minOS=7.0`，`dylibs=9`，链接 `CoreText.framework/CoreText`、`CoreGraphics`、`UIKit`、`Foundation`、`QuartzCore`、`CydiaSubstrate`、`libobjc`、`libSystem`，**`otool -L` 与 `LC_LOAD_DYLIB` 均零 `Carbon`、零 `WebKit`**；
   - `airimessage7d`（71,984 B）：`MH_MAGIC_64` / `ARM64` / `MH_EXECUTE`，`minOS=7.0`，`dylibs=5`，**`otool -L` 零 `Carbon`、零 `WebKit`**；
   - 二进制内包含 `AirRichTextRenderer`、`AirMathAttachment`、`AirMathDrawing`、`MTMathListBuilder`、`MTTypesetter`、`air_md_parse`、`air_math_layout_fit` 等符号及保留符号 `CKTypingIndicatorLayer`、`startPulseAnimation`、`SBApplicationIcon`、`Icon-On-76@2x.png`；不含 `SBBannerController`、`Carbon.framework`、`MTMathUILabel`、`WKWebView`、`UIWebView`、`CGBitmapContextCreate`、`getValue:size:`。
 
@@ -55,7 +55,7 @@
 - **`dist/AirImessage7.ipa`**（146,602 B）：
   - 仅包含 `Payload/AirImessage7.app/AirImessage7`（`arm64` `MH_EXECUTE`、`minOS=7.0`、无 `UIApplicationMain`）、`Info.plist`（`com.local.airimessage7`、`MinimumOSVersion=7.0`、`UIApplicationExitsOnSuspend=true`）及 10 张双态 PNG 图标；
   - **已确认零数学字体（`.otf`/`.ttf`）、零 `plist` 排版表、零 `vendor/` 文件泄露进 IPA `mainBundle`**。
-- **`dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb`**（808,182 B）：
+- **`dist/com.local.airimessage7_1.0.0_iphoneos-arm.deb`**（810,548 B）：
   - 包含 `./Library/MobileSubstrate/DynamicLibraries/AirImessage7.dylib`（`0755`）、`AirImessage7.plist`（`0644`，`Executables: [MobileSMS, SpringBoard, imagent]`）、`./usr/local/bin/airimessage7d`（`0755`，`arm64` `MH_EXECUTE`、`minOS=7.0`）、`./Library/LaunchDaemons/com.airimessage7.daemon.plist`（`0644`）；
   - 包含独立字体目录 `./var/mobile/Library/AirImessage7/fonts/latinmodern-math.otf`（`0644`）与 `./var/mobile/Library/AirImessage7/fonts/latinmodern-math.plist`（`0644`）；
   - 确认 DEB 内无任何 `vendor/` 源码（`.c`/`.m`/`.h`/`.py`）或旧版 `banner.json` / `MessageBulletin.bundle`；
@@ -128,12 +128,12 @@
 - **新增 3 & `#183` 修复 — `test@airimessage7` 与原版 `test.md` 精确解析**（`PASS`）：
   - `tests/test_message_core.c` 验证 `test@airimessage7` 单聊识别、3s 超时与拦截策略；
   - `tests/test_richtext_core.c -> test_user_testmd_sample_and_pure_json` 验证 `#182` 逐字原版 `# 一元二次方程与混合测试` `test.md` 经 `#183` 修复后精确提取 **7 个行内公式 + 2 个独立公式**（含二次求根公式与 `2x2` 矩阵，首尾空白正确修剪）、全部通过 `air_math_check_complexity`，且 `> 价格防误判：... $5 ... $10 ... $100。`（UTF-8 中文句号边界）、`` `$x^2$` `` 行内反引号代码及 ` ```tex $E=mc^2$ ``` ` 代码块均零误判（不再跨换行配对）；`air_should_bypass_richtext_for_conversation("test@airimessage7", ...)` 恒为 `false`。
-- **新增 4 & Bug 1 修复（`IMG_1497.PNG` 实机公式占位框空白）— `AirMathDrawing` 矢量直绘放行与 `notShown` 非跳过（逻辑/静态 `PASS`，真机绘制复核 `DEVICE VERIFICATION REQUIRED`）**：
-  - `tests/test_math_layout_core.c -> test_vector_drawing_gates_and_top_inset_clamp` 实测验证 `air_math_drawing_should_allow_layout_manager`（未标记 `UNSET` 的共享 `NSStringDrawing`/延迟创建/`prepareForReuse` 清空实例与 `ENABLED` 一律放行，仅显式 `DISABLED` 如 `config@*` 跳过）、`air_math_drawing_should_render_glyph`（绝不因 TextKit 对 `imageForBounds:==nil` 设置 `notShown` 标记而跳过公式绘制）、`air_math_resolve_glyph_baseline_y`（`glyphLoc.y <= 0.01` 时安全回退 `mathAscent`）；
-  - `tests/test_repo_conventions.ts` 校验 `AirMathDrawing.m` 与 `AirTextKitHooks.m` 已接入上述纯 C 门控及 `AirClearBalloonLayoutManagerState` / `AirMathDrawingClearLayoutManagerState`，零 Carbon、零 `UIImage`/位图覆盖层。
-- **新增 5 & Bug 2 修复（`IMG_1497.PNG` 实机首行 H1 顶部裁剪）— 首行大字号/公式 `insets->top` 钳制（逻辑/静态 `PASS`，真机视觉复核 `DEVICE VERIFICATION REQUIRED`）**：
-  - `tests/test_math_layout_core.c -> test_vector_drawing_gates_and_top_inset_clamp` 实测验证 `air_richtext_should_clamp_top_alignment_inset` 与 `air_richtext_adjust_top_alignment_inset`：已渲染富文本首行含大字号（`> baseFontSize + 0.5`，如 H1 `1.25x`）或 `AirMathAttachment` 时将正值 `insets->top` 钳制为 `0.0`，普通正文与未渲染文本保持原始 `insets->top`；
-  - `AirMarkdownParser.m` H1 缩放微调至 `1.25` 并通过 iOS 7 `arm64` 交叉编译与 `verify-packages.ts` 校验。
+- **新增 4 & Bug 1 修复（`IMG_1497.PNG` 实机公式占位框空白）— `AirMathDrawing` 矢量直绘放行与 `notShown` 非跳过（逻辑/静态 `PASS`，`IMG_1498.PNG` 已确认纯矢量数学公式像素清晰渲染）**：
+  - `tests/test_math_layout_core.c -> test_vector_drawing_gates_and_top_inset_clamp` 实测验证 `air_math_drawing_should_allow_layout_manager`、`air_math_drawing_should_render_glyph`、`air_math_resolve_glyph_baseline_y`。
+- **新增 5 & `IMG_1498.PNG` 三项真机问题修复（纯 C / 静态守卫 `PASS`，实机复核 `DEVICE VERIFICATION REQUIRED`）**：
+  - **问题 1（P0 公式纵向错位 / 向下重叠下一行）**：`tests/test_math_layout_core.c` 验证 `air_math_compute_clamped_baseline_y`——独立公式（`is_display_mode == true`）按 `used_line_height` 居中，行内公式（`is_display_mode == false`）钳制在 `[line_top + ascent, line_top + used_line_height - descent]`（常规小 `descent` 公式保持原基线，`\\sum`/大 `descent` 公式不再下压重叠下一行）；`AirMathDrawing.m` 接入 `lineFragmentUsedRectForGlyphAtIndex:`，`AirMarkdownParser.m` 独立公式段前/段后间距设为 `6.0`。
+  - **问题 2（P1 首行 H1 顶部裁剪）**：`tests/test_repo_conventions.ts` 校验 `AirTextKitHooks.m` 对已渲染气泡设置 `clipsToBounds = NO`（含 `TextContainer` 子视图）与 `contentOffset = CGPointZero`（`prepareForReuse` 恢复 `YES`），`AirMarkdownParser.m` 为 Heading 增加 `minimumLineHeight = ceil(hFont.lineHeight + 4.0)` 与 `paragraphSpacing = 5.0`。
+  - **问题 3（P0 切换联系人崩溃闪退）**：`tests/test_repo_conventions.ts` 校验 `AirTextKitHooks.m` 已彻底移除 `messageForBalloonView:`（仅走关联对象与只读 `conversation -> chat -> chatIdentifier` 严格 `isKindOfClass:`）、`AirMathDrawing.m` 入口强制 `[NSThread isMainThread]` 与 `rangeOfString:@"\\uFFFC"` 快速过滤、`MTMathListDisplay.m` `dealloc` 强制 `if (_line) { CFRelease(_line); _line = NULL; }`、`TypingIndicator.m` 切会话/来信传 `ReleaseMessage(NO)` 禁止重入刷新且滚动/定位校验 `controller.view.window != nil`（全仓编译保持 `-fno-objc-exceptions` 无 `@try/@catch`）。
 - **原文保留与复制无 `U+FFFC`**：`AirMathAttachment.m` 与 `AirTextKitHooks.m` 编译及符号检查通过；真机复制粘贴行为标 `DEVICE VERIFICATION REQUIRED`。
 - **模拟正在输入与图标开关**：`test_typing_callback_sequence` 与 `test_typing`（1500 种时长、5 入口合并、旧定时器作废、来信/切换撤回）在 `test_message_core.c` 全过；`IconHook.m` 与 `TypingIndicator.m` 符号在 `AirImessage7.dylib` 中验证存在。
 - **原生图片附件不被替换**：`AirRichTextRenderer.m` 在渲染前检查 `NSAttachmentAttributeName` 原生非数学附件短路透传（静态与编译通过，真机图文消息实测标 `DEVICE VERIFICATION REQUIRED`）。
@@ -146,12 +146,12 @@
 
 | 压测项 | GCC (`-O2`) | Clang (`-O2`) | GCC ASan+UBSan (`-O1 -g`) | 状态 |
 | --- | --- | --- | --- | --- |
-| 1000 条普通消息（快路径） | `0.58 ms` | `0.52 ms` | `6.40 ms` | `PASS` |
-| 500 条 Markdown 消息 | `1.55 ms` | `1.26 ms` | `19.60 ms` | `PASS` |
-| 200 条含公式消息（解析+复杂度检查） | `0.47 ms` | `0.40 ms` | `4.79 ms` | `PASS` |
-| 1000 次同公式重复解析 + 缓存键计算 | `1.91 ms` | `1.85 ms` | `18.68 ms` | `PASS` |
-| 500 个不同公式解析 | `0.72 ms` | `0.65 ms` | `8.50 ms` | `PASS` |
-| 20000 次缓存键失效重建 + 复杂度 + 等比缩放 | `18.69 ms` | `18.59 ms` | `55.90 ms` | `PASS` |
+| 1000 条普通消息（快路径） | `0.57 ms` | `0.48 ms` | `6.53 ms` | `PASS` |
+| 500 条 Markdown 消息 | `1.62 ms` | `1.35 ms` | `21.62 ms` | `PASS` |
+| 200 条含公式消息（解析+复杂度检查） | `0.48 ms` | `0.44 ms` | `5.12 ms` | `PASS` |
+| 1000 次同公式重复解析 + 缓存键计算 | `1.88 ms` | `1.79 ms` | `19.82 ms` | `PASS` |
+| 500 个不同公式解析 | `0.74 ms` | `0.68 ms` | `9.29 ms` | `PASS` |
+| 20000 次缓存键失效重建 + 复杂度 + 等比缩放 | `19.21 ms` | `18.44 ms` | `56.10 ms` | `PASS` |
 
 ---
 
@@ -182,10 +182,11 @@
    - 首次打开/激活 `deepseek@airimessage7` 会话（未存在 `.deepseek_init_sent` 时）自动收到初始 `deepseek.json` 原文，且纯 JSON 气泡保持原始纯文本不进富文本缓存；
    - 发送 `{"llmApiKey":"sk-..."}` 确认校验合并写盘并回复 `"收到！"`（日志与回复中绝不打印明文 key）；
    - 发送数学/Markdown 提问确认 65s 超时内通过 `NSURLSession` 联网返回内容并经 `md4c` + `iosMath` 纯矢量渲染（`U+FFFC` 复制仍还原原文）。
-3. **`test@airimessage7` 与原版 `test.md` 矢量渲染（新增 3 & `#183` & `IMG_1497.PNG` Bug 1/2 复核）**：
-   - 向 `test@airimessage7` 发送任意消息，确认返回 `/var/mobile/Library/AirImessage7/test.md` 逐字原版文本并正常触发纯矢量渲染：7 个行内公式（$a^2+b^2=c^2$、$x=2$、$y=x^2=4$、$ax^2+bx+c=0$、求和、积分、极限）与 2 个独立公式（求根公式、`2x2` 矩阵）在占位框内**清晰绘制出矢量公式像素**（无空白占位框），`$5`/`$10`/`$100。` 货币文本与 `` `$x^2$` `` / ` ```tex $E=mc^2$ ``` ` 代码块保持原文；
-   - 核对气泡首行 H1 标题 `# 一元二次方程与混合测试` 顶部完整无裁剪（`insets->top == 0.0`），并核对 `[MathDraw]` 诊断日志中的 `lmClass`、`enabledState`、`notShown`、`baseline`、`ctm`。
-4. **无图 `AirMathAttachment` 系统占位图风险（关键）**：实机验证 `imageForBounds:` 返回 `nil` 时，iOS 7.x TextKit `-[NSLayoutManager drawGlyphsForGlyphRange:atPoint:]` 原生 `orig` 是否会绘制系统默认“missing image”占位图标框（`IMG_1497.PNG` 首测未见系统图标框，需结合修复后的矢量直绘继续复核）。
+3. **`test@airimessage7` 与 `IMG_1498.PNG` 三项修复真机复核（问题 1/2/3）**：
+   - **公式纵向居中与零重叠（问题 1）**：核对独立求根公式与 `2x2` `pmatrix` 垂直居中于独立行且绝不再向下重叠 `求和与积分:` / `| 价格防误判`，行内 `\\sum` 与 `$y=x^2=4$` 基线对齐行内无下沉，整体排版对齐 `tests/屏幕截图 2027-01-02 165208.png`；
+   - **首行 H1 顶部完整（问题 2）**：核对 `# 一元二次方程与混合测试` 顶部笔画完整无水平削平，气泡圆角外不溢出；
+   - **连续切换联系人零闪退（问题 3）**：在 iPad 左侧联系人列表快速来回切换 `test@airimessage7`、`deepseek@airimessage7`、`config@airbanner7` 与普通联系人 20+ 次（含正在输入动画激活期间切换），确认 `MobileSMS` 零闪退崩溃。
+4. **无图 `AirMathAttachment` 系统占位图风险（关键）**：实机验证 `imageForBounds:` 返回 `nil` 时，iOS 7.x TextKit `-[NSLayoutManager drawGlyphsForGlyphRange:atPoint:]` 原生 `orig` 是否会绘制系统默认“missing image”占位图标框（`IMG_1497.PNG` / `IMG_1498.PNG` 未见系统图标框）。
 5. **`CKBalloonTextView` 与 `CKTextBalloonView` 宽度 ±1pt 一致性**：核对 `[BalloonMeasure]` 日志中 `CKTextBalloonView` 与 `CKBalloonTextView` `sizeThatFits:` 测得可用宽度是否一致，确保气泡宽高与换行无抖动/截断。
 6. **HTML 分支 `NSHTMLTextDocumentType` 主线程重入风险**：核查含轻量 HTML（如 `<b>...</b>`）消息在 `sizeThatFits:` 测量阶段触发 `NSHTMLTextDocumentType` 时的主线程嵌套 runloop 表现，确认无布局重入崩溃或卡死。
 7. **字体路径加载与矢量公式渲染**：核对 `[MathLayout]` 日志确认从 `/var/mobile/Library/AirImessage7/fonts/latinmodern-math.otf` 成功加载字体；验证蓝气泡白字 / 灰气泡深字对比度、行内基线对齐、独立公式居中/换行及 Emoji 混排位置（检查 `[MathDraw]` 日志与屏幕观感）。

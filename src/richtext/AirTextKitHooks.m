@@ -38,7 +38,6 @@
 - (void)setText:(NSAttributedString *)text;
 - (id)pasteboardItems;
 - (id)compositionRepresentation;
-- (id)messageForBalloonView:(id)balloonView;
 - (void)balloonView:(id)balloonView copy:(id)sender;
 @end
 
@@ -328,21 +327,17 @@ static BOOL AirResolveBalloonMetadata(id view, NSString **outChatId, BOOL *outIs
 
         if ([balloon respondsToSelector:@selector(delegate)]) {
             id del = [balloon delegate];
-            if (del && [del respondsToSelector:@selector(messageForBalloonView:)]) {
-                id msg = [del messageForBalloonView:balloon];
-                if (msg) {
-                    NSString *msgChat = AirExtractChatIdentifierFromMessage(msg, &isProtected, &hasOutgoing, &outgoing);
-                    if (!chatId) chatId = msgChat;
-                }
-            }
-            if (!isProtected && del && [del respondsToSelector:@selector(conversation)]) {
+            if (del && [del respondsToSelector:@selector(conversation)]) {
                 id conv = [del conversation];
                 if (conv && [conv respondsToSelector:@selector(chat)]) {
                     id chat = [conv chat];
                     if (chat && [chat respondsToSelector:@selector(chatIdentifier)]) {
-                        NSString *cid = [chat chatIdentifier];
-                        if (!chatId) chatId = cid;
-                        if (AirStringMatchesProtectedAccount(cid)) isProtected = YES;
+                        id rawCid = [chat chatIdentifier];
+                        if ([rawCid isKindOfClass:[NSString class]] && [(NSString *)rawCid length] > 0) {
+                            NSString *cid = (NSString *)rawCid;
+                            if (!chatId) chatId = cid;
+                            if (AirStringMatchesProtectedAccount(cid)) isProtected = YES;
+                        }
                     }
                 }
             }
@@ -598,6 +593,32 @@ static void hook_CKTextBalloonView_configureForMessagePart(id self, SEL _cmd, id
     }
 }
 
+static void AirConfigureTextViewForRichText(id view, NSAttributedString *attr) {
+    if (![NSThread isMainThread] ||
+        ![attr isKindOfClass:[NSAttributedString class]] ||
+        attr.length == 0) {
+        return;
+    }
+    if (AirAttrAtZero(attr, kAirRichTextRenderedAttributeName) == nil) {
+        return;
+    }
+    UITextView *tv = AirBalloonTextViewForObject(view);
+    if (!tv) {
+        return;
+    }
+    if (tv.clipsToBounds) {
+        tv.clipsToBounds = NO;
+    }
+    for (UIView *sub in tv.subviews) {
+        if ([NSStringFromClass([sub class]) rangeOfString:@"TextContainer"].location != NSNotFound && sub.clipsToBounds) {
+            sub.clipsToBounds = NO;
+        }
+    }
+    if (!tv.scrollEnabled && fabs((double)tv.contentOffset.y) > 0.5) {
+        tv.contentOffset = CGPointZero;
+    }
+}
+
 static void hook_CKTextBalloonView_setAttributedText(id self, SEL _cmd, id attributedText) {
     if (!AirIsMobileSMSProcess() || (gCKTextBalloonViewClass && ![self isKindOfClass:gCKTextBalloonViewClass])) {
         if (orig_CKTextBalloonView_setAttributedText) {
@@ -621,6 +642,7 @@ static void hook_CKTextBalloonView_setAttributedText(id self, SEL _cmd, id attri
     if (orig_CKTextBalloonView_setAttributedText) {
         orig_CKTextBalloonView_setAttributedText(self, _cmd, rendered ?: attributedText);
     }
+    AirConfigureTextViewForRichText(self, rendered ?: input);
 }
 
 static BOOL AirAttributedStringNeedsWidthRefresh(NSAttributedString *cur, CGFloat availW) {
@@ -656,6 +678,7 @@ static BOOL AirAttributedStringNeedsWidthRefresh(NSAttributedString *cur, CGFloa
 }
 
 static void hook_CKTextBalloonView_prepareForDisplay(id self, SEL _cmd) {
+    NSAttributedString *activeAttr = nil;
     if (AirIsMobileSMSProcess() && (!gCKTextBalloonViewClass || [self isKindOfClass:gCKTextBalloonViewClass])) {
         CGFloat boundsW = [self isKindOfClass:[UIView class]] ? [(UIView *)self bounds].size.width : 0.0;
         NSValue *prevSizeVal = objc_getAssociatedObject(self, &kAirMeasuredSizeKey);
@@ -667,13 +690,22 @@ static void hook_CKTextBalloonView_prepareForDisplay(id self, SEL _cmd) {
             }
         }
 
-        if (!matchesMeasuredWidth && [self respondsToSelector:@selector(attributedText)]) {
-            NSAttributedString *cur = [self attributedText];
+        if ([self respondsToSelector:@selector(attributedText)]) {
+            id rawCur = [self attributedText];
+            if ([rawCur isKindOfClass:[NSAttributedString class]]) {
+                activeAttr = (NSAttributedString *)rawCur;
+            }
+        }
+
+        if (!matchesMeasuredWidth && activeAttr) {
             CGFloat availW = AirComputeAvailableTextWidth(self, boundsW, NO);
-            if (AirAttributedStringNeedsWidthRefresh(cur, availW)) {
-                NSAttributedString *rendered = AirRenderForView(self, cur, availW, YES);
-                if (rendered && rendered != cur && ![rendered isEqualToAttributedString:cur]) {
+            if (AirAttributedStringNeedsWidthRefresh(activeAttr, availW)) {
+                NSAttributedString *rendered = AirRenderForView(self, activeAttr, availW, YES);
+                if ([rendered isKindOfClass:[NSAttributedString class]] &&
+                    rendered != activeAttr &&
+                    ![rendered isEqualToAttributedString:activeAttr]) {
                     AirApplyRenderedToTextBalloon(self, rendered);
+                    activeAttr = rendered;
                 }
             } else {
                 NSString *chatId = nil;
@@ -689,6 +721,9 @@ static void hook_CKTextBalloonView_prepareForDisplay(id self, SEL _cmd) {
 
     if (orig_CKTextBalloonView_prepareForDisplay) {
         orig_CKTextBalloonView_prepareForDisplay(self, _cmd);
+    }
+    if (activeAttr) {
+        AirConfigureTextViewForRichText(self, activeAttr);
     }
 }
 
@@ -778,6 +813,9 @@ static void hook_CKTextBalloonView_prepareForReuse(id self, SEL _cmd) {
         if (tv && tv != self) {
             AirClearBalloonAssociatedState(tv);
             AirClearBalloonLayoutManagerState(tv);
+            if ([NSThread isMainThread]) {
+                tv.clipsToBounds = YES;
+            }
         }
     }
     if (orig_CKTextBalloonView_prepareForReuse) {
@@ -794,9 +832,12 @@ static CGSize hook_CKTextBalloonView_sizeThatFitsInsets(id self, SEL _cmd, CGSiz
 
     gHookStats.textBalloonMeasureHits++;
     CGFloat availW = AirComputeAvailableTextWidth(self, size.width, NO);
-    NSAttributedString *cur = [self respondsToSelector:@selector(attributedText)] ? [self attributedText] : nil;
+    id rawCur = [self respondsToSelector:@selector(attributedText)] ? [self attributedText] : nil;
+    NSAttributedString *cur = [rawCur isKindOfClass:[NSAttributedString class]] ? (NSAttributedString *)rawCur : nil;
     NSAttributedString *rendered = AirRenderForView(self, cur, availW, NO);
-    if (rendered && rendered != cur && ![rendered isEqualToAttributedString:cur]) {
+    if ([rendered isKindOfClass:[NSAttributedString class]] &&
+        rendered != cur &&
+        (!cur || ![rendered isEqualToAttributedString:cur])) {
         AirApplyRenderedToTextBalloon(self, rendered);
     }
 
@@ -804,7 +845,9 @@ static CGSize hook_CKTextBalloonView_sizeThatFitsInsets(id self, SEL _cmd, CGSiz
         ? orig_CKTextBalloonView_sizeThatFitsInsets(self, _cmd, size, insets)
         : CGSizeZero;
 
-    AirAdjustTopAlignmentInsetIfNeeded(self, rendered ?: cur, insets);
+    NSAttributedString *finalAttr = rendered ?: cur;
+    AirAdjustTopAlignmentInsetIfNeeded(self, finalAttr, insets);
+    AirConfigureTextViewForRichText(self, finalAttr);
 
     objc_setAssociatedObject(self, &kAirMeasuredTargetWidthKey, @(availW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &kAirMeasuredSizeKey, [NSValue valueWithCGSize:outSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -845,6 +888,7 @@ static void hook_CKBalloonTextView_setAttributedText(id self, SEL _cmd, id attri
         if (orig_CKBalloonTextView_setAttributedText) {
             orig_CKBalloonTextView_setAttributedText(self, _cmd, input);
         }
+        AirConfigureTextViewForRichText(self, input);
         return;
     }
 
@@ -854,6 +898,7 @@ static void hook_CKBalloonTextView_setAttributedText(id self, SEL _cmd, id attri
     if (orig_CKBalloonTextView_setAttributedText) {
         orig_CKBalloonTextView_setAttributedText(self, _cmd, rendered ?: attributedText);
     }
+    AirConfigureTextViewForRichText(self, rendered ?: input);
 }
 
 static CGSize hook_CKBalloonTextView_sizeThatFitsInsetsSingle(id self,
@@ -869,9 +914,12 @@ static CGSize hook_CKBalloonTextView_sizeThatFitsInsetsSingle(id self,
 
     gHookStats.balloonTextViewMeasureHits++;
     CGFloat availW = AirComputeAvailableTextWidth(self, size.width, YES);
-    NSAttributedString *cur = [self respondsToSelector:@selector(attributedText)] ? [self attributedText] : nil;
+    id rawCur = [self respondsToSelector:@selector(attributedText)] ? [self attributedText] : nil;
+    NSAttributedString *cur = [rawCur isKindOfClass:[NSAttributedString class]] ? (NSAttributedString *)rawCur : nil;
     NSAttributedString *rendered = AirRenderForView(self, cur, availW, NO);
-    if (rendered && rendered != cur && ![rendered isEqualToAttributedString:cur] &&
+    if ([rendered isKindOfClass:[NSAttributedString class]] &&
+        rendered != cur &&
+        (!cur || ![rendered isEqualToAttributedString:cur]) &&
         orig_CKBalloonTextView_setAttributedText) {
         orig_CKBalloonTextView_setAttributedText(self, @selector(setAttributedText:), rendered);
     }
@@ -880,7 +928,9 @@ static CGSize hook_CKBalloonTextView_sizeThatFitsInsetsSingle(id self,
         ? orig_CKBalloonTextView_sizeThatFitsInsetsSingle(self, _cmd, size, insets, isSingleLine)
         : CGSizeZero;
 
-    AirAdjustTopAlignmentInsetIfNeeded(self, rendered ?: cur, insets);
+    NSAttributedString *finalAttr = rendered ?: cur;
+    AirAdjustTopAlignmentInsetIfNeeded(self, finalAttr, insets);
+    AirConfigureTextViewForRichText(self, finalAttr);
 
     objc_setAssociatedObject(self, &kAirMeasuredTargetWidthKey, @(availW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     AirRichTextDiagLog(AIR_LOG_TAG_BALLOON_MEASURE,

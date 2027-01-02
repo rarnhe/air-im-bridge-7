@@ -49,13 +49,13 @@ static CGFloat appliedExtraBottom = 0.0;
 static CGFloat expectedExpandedInsetBottom = 0.0;
 static CGFloat expectedExpandedIndicatorBottom = 0.0;
 static void Finish(NSString *reason);
-static void ReleaseMessage(void);
+static void ReleaseMessage(BOOL allowRefresh);
 static UICollectionView *Transcript(void);
 
 static void ExpandTranscriptForLayerHeight(CGFloat layerHeight) {
     if (appliedExtraBottom > 0.0) return;
     UICollectionView *cv = Transcript();
-    if (!cv) return;
+    if (!cv || !cv.window) return;
     CGFloat extraBottom = layerHeight + 16.0;
     UIEdgeInsets contentInset = cv.contentInset;
     UIEdgeInsets indicatorInset = cv.scrollIndicatorInsets;
@@ -105,7 +105,7 @@ static void RestoreTranscriptInset(BOOL animated) {
     expectedExpandedIndicatorBottom = 0.0;
     UICollectionView *cv = expandedTranscript ?: Transcript();
     expandedTranscript = nil;
-    if (!cv) return;
+    if (!cv || !cv.window) return;
 
     UIEdgeInsets contentInset = cv.contentInset;
     UIEdgeInsets indicatorInset = cv.scrollIndicatorInsets;
@@ -174,7 +174,7 @@ static BOOL Reconcile(void) {
         return NO;
     }
     if (current != owner || chat != ownerChat) {
-        ReleaseMessage();
+        ReleaseMessage(NO);
         owner = current;
         ownerChat = chat;
         MsgHookLog(@"typing: rebound same chat");
@@ -187,12 +187,14 @@ static void Refresh(void) {
         [screen refreshTranscriptWithAnimation:YES];
 }
 
-static void ReleaseMessage(void) {
+static void ReleaseMessage(BOOL allowRefresh) {
     id message = ownedMessage;
     ownedMessage = nil;
     if (message && [owner incomingTypingMessage] == message) {
         [owner setIncomingTypingMessage:nil];
-        Refresh();
+        if (allowRefresh) {
+            Refresh();
+        }
     }
 }
 
@@ -210,7 +212,7 @@ static void Finish(NSString *reason) {
                        !screen.isViewLoaded ||
                        !screen.view.window);
     RestoreTranscriptInset(!syncNoAnim);
-    ReleaseMessage();
+    ReleaseMessage(!syncNoAnim);
     if ([indicator respondsToSelector:@selector(stopAnimation)]) [indicator stopAnimation];
     [indicator removeFromSuperlayer];
     indicator = nil;
@@ -239,7 +241,7 @@ static BOOL HasVisibleCell(void) {
 
 static void PositionLayer(void) {
     UIView *view = screen.view;
-    if (!view) return;
+    if (!view || !view.window) return;
     UIView *entry = [screen respondsToSelector:@selector(entryView)] ? [screen entryView] : nil;
     CGFloat bottom = CGRectGetMaxY(view.bounds) - 48;
     if ([entry isKindOfClass:UIView.class] && entry.window && !entry.hidden)
@@ -323,7 +325,7 @@ static void CheckDisplay(unsigned ticket) {
         if (!typing_move(&state, ticket, TypingChecking, TypingCell)) return;
         MsgHookLog(@"typing: native cell visible");
     } else {
-        ReleaseMessage();
+        ReleaseMessage(YES);
         if (ticket != state.generation || state.phase != TypingChecking) return;
         if (!Reconcile()) return;
         // A delayed ChatKit update may have arrived during ReleaseMessage.
@@ -345,7 +347,7 @@ static void CheckDisplay(unsigned ticket) {
             !typing_move(&state, ticket, TypingCell, TypingShrinking)) return;
         if ([indicator respondsToSelector:@selector(startShrinkAnimation)]) [indicator startShrinkAnimation];
         RestoreTranscriptInset(YES);
-        ReleaseMessage();
+        ReleaseMessage(YES);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             if (ticket == state.generation && state.phase == TypingShrinking) Finish(@"completed");
         });

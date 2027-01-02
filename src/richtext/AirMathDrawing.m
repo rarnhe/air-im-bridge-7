@@ -133,7 +133,7 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
                                                 NSRange glyphsToShow,
                                                 CGPoint origin,
                                                 AirLayoutManagerDrawState lmState) {
-    if (!lm || glyphsToShow.location == NSNotFound || glyphsToShow.length == 0) {
+    if (![NSThread isMainThread] || !lm || glyphsToShow.location == NSNotFound || glyphsToShow.length == 0) {
         return;
     }
 
@@ -142,8 +142,21 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
         return;
     }
 
+    /* Fast path: non-attachment text (contact list, nav titles, plain messages) never touches glyph APIs */
+    NSString *rawStr = ts.string;
+    if (![rawStr isKindOfClass:[NSString class]] ||
+        rawStr.length == 0 ||
+        [rawStr rangeOfString:@"\uFFFC"].location == NSNotFound) {
+        return;
+    }
+
+    NSArray *containers = lm.textContainers;
+    if (![containers isKindOfClass:[NSArray class]] || containers.count == 0) {
+        return;
+    }
+
     NSUInteger totalGlyphs = lm.numberOfGlyphs;
-    if (glyphsToShow.location >= totalGlyphs) {
+    if (totalGlyphs == 0 || glyphsToShow.location >= totalGlyphs) {
         return;
     }
     NSRange clampedGlyphs = glyphsToShow;
@@ -156,10 +169,11 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
 
     NSRange actualGlyphRange = NSMakeRange(NSNotFound, 0);
     NSRange charRange = [lm characterRangeForGlyphRange:clampedGlyphs actualGlyphRange:&actualGlyphRange];
-    if (charRange.location == NSNotFound || charRange.length == 0) {
+    if (charRange.location == NSNotFound || charRange.length == 0 || charRange.location >= ts.length) {
         return;
     }
-    NSRange clampedCharRange = NSIntersectionRange(charRange, NSMakeRange(0, ts.length));
+    NSUInteger safeStrLen = MIN(ts.length, rawStr.length);
+    NSRange clampedCharRange = NSIntersectionRange(charRange, NSMakeRange(0, safeStrLen));
     if (clampedCharRange.length == 0) {
         return;
     }
@@ -232,10 +246,16 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             return;
         }
 
-        NSUInteger attrEnd = NSMaxRange(attrRange);
+        NSUInteger curStrLen = MIN(ts.length, ts.string.length);
+        NSUInteger attrEnd = MIN(NSMaxRange(attrRange), curStrLen);
         for (NSUInteger charIdx = attrRange.location; charIdx < attrEnd; charIdx++) {
             if ([ts.string characterAtIndex:charIdx] != (unichar)NSAttachmentCharacter) {
                 continue;
+            }
+
+            NSUInteger curGlyphTotal = lm.numberOfGlyphs;
+            if (curGlyphTotal == 0) {
+                break;
             }
 
             NSRange singleCharRange = NSMakeRange(charIdx, 1);
@@ -247,9 +267,12 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             }
 
             NSUInteger glyphIdx = attGlyphRange.location;
-            BOOL notShown = (glyphIdx < totalGlyphs) ? [lm notShownAttributeForGlyphAtIndex:glyphIdx] : NO;
+            if (glyphIdx >= curGlyphTotal) {
+                continue;
+            }
+            BOOL notShown = [lm notShownAttributeForGlyphAtIndex:glyphIdx];
             if (!air_math_drawing_should_render_glyph((size_t)glyphIdx,
-                                                      (size_t)totalGlyphs,
+                                                      (size_t)curGlyphTotal,
                                                       (size_t)clampedGlyphs.location,
                                                       (size_t)clampedGlyphs.length,
                                                       display != nil,
@@ -258,8 +281,12 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             }
 
             NSTextContainer *container = [lm textContainerForGlyphAtIndex:glyphIdx effectiveRange:NULL];
+            if (!container) {
+                continue;
+            }
             NSRange lineGlyphRange = NSMakeRange(NSNotFound, 0);
             CGRect lineFragRect = [lm lineFragmentRectForGlyphAtIndex:glyphIdx effectiveRange:&lineGlyphRange];
+            CGRect usedFragRect = [lm lineFragmentUsedRectForGlyphAtIndex:glyphIdx effectiveRange:NULL];
             CGPoint glyphLoc = [lm locationForGlyphAtIndex:glyphIdx];
 
             if (!isfinite(lineFragRect.origin.x) || !isfinite(lineFragRect.origin.y) ||
@@ -268,16 +295,23 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             }
 
             /*
-             * atPoint: origin already represents the container origin in the current
-             * graphics context (including textContainerInset / scroll offsets).
-             * glyphLoc is relative to lineFragRect.origin and sits on the shared
-             * baseline of the line; if iOS 7 TextKit reports glyphLoc.y <= 0.01 for
-             * a notShown/control attachment glyph, fall back to attachment.mathAscent.
+             * iOS 7 TextKit may place glyphLoc.y near (ascent + descent) for attachments
+             * with negative bounds.origin.y = -descent. Compute a clamped baseline using
+             * lineFragmentUsedRect height (excluding trailing paragraphSpacing) so display
+             * formulas center cleanly and inline formulas never overlap the next line.
              */
-            CGFloat resolvedGlyphY = (CGFloat)air_math_resolve_glyph_baseline_y((double)glyphLoc.y,
-                                                                                (double)attachment.mathAscent);
+            double usedLineH = (isfinite(usedFragRect.size.height) && usedFragRect.size.height > 0.0)
+                ? (double)usedFragRect.size.height
+                : (double)lineFragRect.size.height;
+            double lineTop = (double)origin.y + (double)lineFragRect.origin.y;
+            BOOL isDisplayMode = (attachment.displayMode == AIR_MATH_MODE_DISPLAY);
             CGFloat baselineX = origin.x + lineFragRect.origin.x + glyphLoc.x;
-            CGFloat baselineY = origin.y + lineFragRect.origin.y + resolvedGlyphY;
+            CGFloat baselineY = (CGFloat)air_math_compute_clamped_baseline_y(lineTop,
+                                                                             usedLineH,
+                                                                             (double)glyphLoc.y,
+                                                                             (double)attachment.mathAscent,
+                                                                             (double)attachment.mathDescent,
+                                                                             isDisplayMode ? true : false);
             if (!isfinite(baselineX) || !isfinite(baselineY)) {
                 continue;
             }
@@ -323,25 +357,24 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             pthread_mutex_unlock(&gDrawingMutex);
 
             if (AirRichTextDiagnosticsEnabled() && (totalHits <= 24 || (totalHits % 50) == 0)) {
-                CGRect glyphBoundsRect = container
-                    ? [lm boundingRectForGlyphRange:attGlyphRange inTextContainer:container]
-                    : CGRectZero;
+                CGRect glyphBoundsRect = [lm boundingRectForGlyphRange:attGlyphRange inTextContainer:container];
                 AirRichTextDiagLog(AIR_LOG_TAG_MATH_DRAW,
-                                   @"draw hit=%lu lm=%@ state=%s notShown=%d subDisplays=%lu glyphRange=(%lu,%lu) lineFrag=(%.2f,%.2f,%.2f,%.2f) glyphLoc=(%.2f,%.2f->%.2f) bounds=(%.2f,%.2f,%.2f,%.2f) baseline=(%.2f,%.2f) scale=%.3f ctm=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f]",
+                                   @"draw hit=%lu lm=%@ state=%s disp=%d notShown=%d subDisplays=%lu lineFrag=(%.2f,%.2f,%.2f,%.2f) usedH=%.2f glyphLoc=(%.2f,%.2f) a=%.2f d=%.2f bounds=(%.2f,%.2f,%.2f,%.2f) baseline=(%.2f,%.2f) scale=%.3f ctm=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f]",
                                    (unsigned long)totalHits,
                                    NSStringFromClass([lm class]),
                                    AirLayoutManagerDrawStateName(lmState),
+                                   isDisplayMode ? 1 : 0,
                                    notShown ? 1 : 0,
                                    (unsigned long)display.subDisplays.count,
-                                   (unsigned long)attGlyphRange.location,
-                                   (unsigned long)attGlyphRange.length,
                                    (double)lineFragRect.origin.x,
                                    (double)lineFragRect.origin.y,
                                    (double)lineFragRect.size.width,
                                    (double)lineFragRect.size.height,
+                                   usedLineH,
                                    (double)glyphLoc.x,
                                    (double)glyphLoc.y,
-                                   (double)resolvedGlyphY,
+                                   (double)attachment.mathAscent,
+                                   (double)attachment.mathDescent,
                                    (double)glyphBoundsRect.origin.x,
                                    (double)glyphBoundsRect.origin.y,
                                    (double)glyphBoundsRect.size.width,
@@ -387,6 +420,11 @@ static void AirHandleDrawGlyphsSlot(NSUInteger slotIndex,
     pthread_mutex_unlock(&gDrawingMutex);
 
     if (!origImp) {
+        return;
+    }
+
+    if (![NSThread isMainThread]) {
+        origImp(self, _cmd, glyphsToShow, origin);
         return;
     }
 
