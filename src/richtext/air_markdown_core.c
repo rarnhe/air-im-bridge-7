@@ -517,11 +517,21 @@ static void air_math_table_free(air_math_table_t *tbl) {
     memset(tbl, 0, sizeof(*tbl));
 }
 
+static bool is_horiz_space(char c);
+static bool is_any_space(char c);
+
 static bool air_math_table_push(air_math_table_t *tbl,
                                 const char *latex,
                                 size_t len,
                                 bool is_display,
                                 size_t *out_idx) {
+    while (len > 0 && is_any_space(latex[0])) {
+        latex++;
+        len--;
+    }
+    while (len > 0 && is_any_space(latex[len - 1])) {
+        len--;
+    }
     if (tbl->count >= tbl->cap) {
         size_t nc = (tbl->cap == 0) ? 8 : tbl->cap * 2;
         air_math_token_t *ni = (air_math_token_t *)realloc(tbl->items, nc * sizeof(air_math_token_t));
@@ -683,6 +693,22 @@ static bool find_double_dollar_end(const char *s, size_t len, size_t content_sta
     return false;
 }
 
+static bool is_utf8_cjk_currency_punct(const char *s, size_t remaining) {
+    if (!s || remaining < 3) return false;
+    unsigned char b0 = (unsigned char)s[0];
+    unsigned char b1 = (unsigned char)s[1];
+    unsigned char b2 = (unsigned char)s[2];
+    /* 。 (E3 80 82), 、 (E3 80 81) */
+    if (b0 == 0xE3u && b1 == 0x80u && (b2 == 0x81u || b2 == 0x82u)) return true;
+    /* Fullwidth punct: ！(81), ）(89), ，(8C), ：(9A), ；(9B), ？(9F) */
+    if (b0 == 0xEFu && b1 == 0xBCu &&
+        (b2 == 0x81u || b2 == 0x89u || b2 == 0x8Cu ||
+         b2 == 0x9Au || b2 == 0x9Bu || b2 == 0x9Fu)) {
+        return true;
+    }
+    return false;
+}
+
 static bool span_looks_like_currency(const char *content, size_t len) {
     if (len == 0 || !isdigit((unsigned char)content[0])) return false;
     size_t i = 0;
@@ -690,8 +716,15 @@ static bool span_looks_like_currency(const char *content, size_t len) {
         i++;
     }
     if (i == len) return true;
-    /* Digits followed by space/punct with no math operators */
-    if (is_any_space(content[i]) || content[i] == ',' || content[i] == ';' || content[i] == ')') {
+    /* Digits immediately followed by CJK sentence/clause punctuation (e.g. $100。, $5，) */
+    if (is_utf8_cjk_currency_punct(content + i, len - i)) {
+        return true;
+    }
+    /* Digits followed by space, ASCII punct, or non-ASCII UTF-8 with no math operators */
+    unsigned char next = (unsigned char)content[i];
+    if (is_any_space(content[i]) || content[i] == ',' || content[i] == ';' ||
+        content[i] == ')' || content[i] == '.' || content[i] == '!' ||
+        content[i] == '?' || content[i] == ':' || next >= 0x80u) {
         for (size_t k = i; k < len; k++) {
             char c = content[k];
             if (c == '+' || c == '-' || c == '*' || c == '/' || c == '=' ||
@@ -709,13 +742,13 @@ static bool find_single_dollar_end(const char *s, size_t len, size_t content_sta
 
     size_t i = content_start;
     while (i < len) {
-        if (s[i] == '\n') {
-            size_t ls = i + 1;
-            size_t le = line_end_offset(s, len, ls);
-            if (is_blank_line(s, ls, le)) return false;
-            if (is_fence_line_start(s + ls, le - ls, NULL, NULL)) return false;
-            i++;
-            continue;
+        if (s[i] == '\n' || s[i] == '\r') {
+            /* Single-$ inline math must not span across line breaks */
+            return false;
+        }
+        if (s[i] == '`') {
+            /* Single-$ inline math must not cross inline-code backticks */
+            return false;
         }
         if (s[i] == '$') {
             size_t bs = count_backslashes_before(s, i);

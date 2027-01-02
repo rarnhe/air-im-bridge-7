@@ -79,6 +79,18 @@ static void test_env_and_state_file(void) {
     fclose(fp);
     assert(imb_read_bridge_state_from_dir(NULL) == 0);
 
+    /* .deepseek_init_sent marker helpers */
+    assert(imb_has_deepseek_init_sent(NULL) == false);
+    assert(imb_has_deepseek_init_sent(tmpdir) == false);
+    assert(imb_mark_deepseek_init_sent(NULL) == true);
+    assert(imb_has_deepseek_init_sent(NULL) == true);
+    assert(imb_has_deepseek_init_sent(tmpdir) == true);
+
+    char init_marker_path[512];
+    snprintf(init_marker_path, sizeof(init_marker_path), "%s/.deepseek_init_sent", tmpdir);
+    unlink(init_marker_path);
+    assert(imb_has_deepseek_init_sent(tmpdir) == false);
+
     unlink(state_path);
     rmdir(tmpdir);
     unsetenv("AIRIMESSAGE7_DIR");
@@ -163,9 +175,119 @@ static void test_typing(void) {
         assert(typing_duration_ns(i) == 3000000000LL + 1000000LL * i);
 }
 
+static double dabs_local(double x) {
+    return x < 0.0 ? -x : x;
+}
+
+static void test_typing_scroll_math(void) {
+    /* Case 1: Tall conversation expands bottom inset and scrolls down cleanly */
+    TypingScrollState exp1 = typing_scroll_expand(800.0, 500.0, 64.0, 44.0, 344.0, 36.0, 0.0);
+    assert(dabs_local(exp1.insetBottom - 80.0) < 1e-9);
+    assert(dabs_local(exp1.appliedExtra - 36.0) < 1e-9);
+    assert(dabs_local(exp1.contentOffsetY - 380.0) < 1e-9);
+
+    /* Case 2: Re-invoking expand while already applied never stacks insetBottom */
+    TypingScrollState exp_dup = typing_scroll_expand(800.0, 500.0, 64.0, exp1.insetBottom, exp1.contentOffsetY, 36.0, exp1.appliedExtra);
+    assert(dabs_local(exp_dup.insetBottom - 80.0) < 1e-9);
+    assert(dabs_local(exp_dup.appliedExtra - 36.0) < 1e-9);
+    assert(dabs_local(exp_dup.contentOffsetY - 380.0) < 1e-9);
+
+    /* Case 3: Restore smoothly removes appliedExtra and rolls offsetY back up */
+    TypingScrollState rest1 = typing_scroll_restore(800.0, 500.0, 64.0, exp1.insetBottom, exp1.contentOffsetY, exp1.appliedExtra);
+    assert(dabs_local(rest1.insetBottom - 44.0) < 1e-9);
+    assert(dabs_local(rest1.appliedExtra - 0.0) < 1e-9);
+    assert(dabs_local(rest1.contentOffsetY - 344.0) < 1e-9);
+
+    /* Case 4: User scrolled up before typing disappeared -> preserve scrolled-up offset */
+    TypingScrollState rest_mid = typing_scroll_restore(800.0, 500.0, 64.0, 80.0, 200.0, 36.0);
+    assert(dabs_local(rest_mid.insetBottom - 44.0) < 1e-9);
+    assert(dabs_local(rest_mid.appliedExtra - 0.0) < 1e-9);
+    assert(dabs_local(rest_mid.contentOffsetY - 200.0) < 1e-9);
+
+    /* Case 5: Short conversation stays pinned to -insetTop during expand and restore */
+    TypingScrollState exp_short = typing_scroll_expand(120.0, 500.0, 64.0, 44.0, -64.0, 36.0, 0.0);
+    assert(dabs_local(exp_short.insetBottom - 80.0) < 1e-9);
+    assert(dabs_local(exp_short.appliedExtra - 36.0) < 1e-9);
+    assert(dabs_local(exp_short.contentOffsetY - (-64.0)) < 1e-9);
+    TypingScrollState rest_short = typing_scroll_restore(120.0, 500.0, 64.0, exp_short.insetBottom, exp_short.contentOffsetY, exp_short.appliedExtra);
+    assert(dabs_local(rest_short.insetBottom - 44.0) < 1e-9);
+    assert(dabs_local(rest_short.appliedExtra - 0.0) < 1e-9);
+    assert(dabs_local(rest_short.contentOffsetY - (-64.0)) < 1e-9);
+
+    /* Case 6: Non-positive extraHeight and restore clamping floor */
+    TypingScrollState noop = typing_scroll_expand(800.0, 500.0, 64.0, 44.0, 344.0, 0.0, 0.0);
+    assert(dabs_local(noop.insetBottom - 44.0) < 1e-9);
+    assert(dabs_local(noop.appliedExtra - 0.0) < 1e-9);
+    assert(dabs_local(noop.contentOffsetY - 344.0) < 1e-9);
+
+    TypingScrollState clamp_floor = typing_scroll_restore(800.0, 500.0, 64.0, 20.0, 350.0, 36.0);
+    assert(dabs_local(clamp_floor.insetBottom - 0.0) < 1e-9);
+    assert(dabs_local(clamp_floor.appliedExtra - 0.0) < 1e-9);
+    assert(dabs_local(clamp_floor.contentOffsetY - 300.0) < 1e-9);
+
+    /* Case 7: Non-finite / negative guards produce finite non-negative insetBottom */
+    double nan_val = strtod("nan", NULL);
+    double inf_val = strtod("inf", NULL);
+    TypingScrollState bad_in = typing_scroll_expand(nan_val, -10.0, inf_val, -5.0, nan_val, 36.0, nan_val);
+    assert(typing_finite_d(bad_in.insetBottom) && bad_in.insetBottom >= 0.0);
+    assert(typing_finite_d(bad_in.contentOffsetY));
+    assert(typing_finite_d(bad_in.appliedExtra) && dabs_local(bad_in.appliedExtra - 36.0) < 1e-9);
+}
+
+static void test_deepseek_and_test_accounts_and_timeouts(void) {
+    /* Canonical account recognition & prefix normalization */
+    assert(!strcmp(imb_config_account("deepseek@airimessage7", '-'), "deepseek@airimessage7"));
+    assert(!strcmp(imb_config_account("iMessage;-;DeepSeek@AirImessage7", '-'), "deepseek@airimessage7"));
+    assert(!strcmp(imb_config_account("iMessage;-;mailto:deepseek@airimessage7", '-'), "deepseek@airimessage7"));
+    assert(!strcmp(imb_config_account("test@airimessage7", '-'), "test@airimessage7"));
+    assert(!strcmp(imb_config_account("iMessage;-;Test@AirImessage7", '-'), "test@airimessage7"));
+    assert(!strcmp(imb_config_account("iMessage;-;mailto:test@airimessage7", '-'), "test@airimessage7"));
+
+    /* Single-chat isolation: reject group chats (+) and suffix spoofs */
+    assert(imb_config_account("deepseek@airimessage7", '+') == NULL);
+    assert(imb_config_account("test@airimessage7", '+') == NULL);
+    assert(imb_config_account("group;+;deepseek@airimessage7", '-') == NULL);
+    assert(imb_config_account("group;+;test@airimessage7", '-') == NULL);
+    assert(imb_config_account("deepseek@airimessage7.evil", '-') == NULL);
+    assert(imb_config_account("test@airimessage7.local", '-') == NULL);
+
+    /* Helper predicates */
+    assert(imb_is_deepseek_account("deepseek@airimessage7", '-') == true);
+    assert(imb_is_deepseek_account("iMessage;-;mailto:DeepSeek@AirImessage7", '-') == true);
+    assert(imb_is_deepseek_account("deepseek@airimessage7", '+') == false);
+    assert(imb_is_deepseek_account("test@airimessage7", '-') == false);
+    assert(imb_is_deepseek_account("config@airbanner7", '-') == false);
+    assert(imb_is_deepseek_account(NULL, '-') == false);
+
+    assert(imb_is_test_account("test@airimessage7", '-') == true);
+    assert(imb_is_test_account("iMessage;-;mailto:TEST@AirImessage7", '-') == true);
+    assert(imb_is_test_account("test@airimessage7", '+') == false);
+    assert(imb_is_test_account("deepseek@airimessage7", '-') == false);
+    assert(imb_is_test_account("config@airvoice7", '-') == false);
+    assert(imb_is_test_account("", '-') == false);
+
+    /* Outgoing interception policy for deepseek@airimessage7 and test@airimessage7 */
+    assert(imb_should_intercept_outgoing_for_account(true, true, "deepseek@airimessage7", NULL, "hi") == true);
+    assert(imb_should_intercept_outgoing_for_account(true, true, NULL, "iMessage;-;deepseek@airimessage7", "hi") == true);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "test@airimessage7", NULL, "run") == true);
+    assert(imb_should_intercept_outgoing_for_account(true, true, NULL, "iMessage;-;mailto:test@airimessage7", "run") == true);
+    assert(imb_should_intercept_outgoing_for_account(false, true, "deepseek@airimessage7", NULL, "hi") == false);
+    assert(imb_should_intercept_outgoing_for_account(true, true, "test@airimessage7", NULL, "") == false);
+
+    /* IPC timeout policy: 65s for deepseek@airimessage7, 3s for everything else */
+    assert(imb_account_ipc_timeout_sec("deepseek@airimessage7") == 65);
+    assert(imb_account_ipc_timeout_sec("DeepSeek@AirImessage7") == 65);
+    assert(imb_account_ipc_timeout_sec("test@airimessage7") == 3);
+    assert(imb_account_ipc_timeout_sec("config@airbanner7") == 3);
+    assert(imb_account_ipc_timeout_sec("config@airvoice7") == 3);
+    assert(imb_account_ipc_timeout_sec("") == 3);
+    assert(imb_account_ipc_timeout_sec(NULL) == 3);
+}
+
 int main(void) {
     test_typing_callback_sequence();
     test_typing();
+    test_typing_scroll_math();
     test_account_activation_state_machine();
     assert(!strcmp(imb_config_account("iMessage;-;mailto:Config@AirVoice7", 45), "config@airvoice7"));
     assert(!strcmp(imb_config_account("config@airbanner7", 45), "config@airbanner7"));
@@ -174,6 +296,7 @@ int main(void) {
     assert(!imb_config_account("config@airvoice7.other", 45));
     assert(!imb_config_account("airimessage7@air", 45));
     assert(!imb_config_account("friend@local", 45));
+    test_deepseek_and_test_accounts_and_timeouts();
     test_reachability_and_outgoing_account_policy();
     test_env_and_state_file();
     printf("[PASS] test_message_core: all assertions passed.\n");

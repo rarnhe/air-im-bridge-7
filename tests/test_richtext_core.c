@@ -484,11 +484,113 @@ static void test_group7_stress(void) {
            t_plain, t_md, t_math, t_repeat, t_distinct);
 }
 
+static void test_user_testmd_sample_and_pure_json(void) {
+    const char *test_md =
+        "# 一元二次方程与混合测试\n\n"
+        "根据**勾股定理**，有 $a^2+b^2=c^2$。当 $x=2$ 时，$y=x^2=4$。😊\n\n"
+        "对于 $ax^2+bx+c=0$，其求根公式为：\n\n"
+        "$$\n"
+        "x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}\n"
+        "$$\n\n"
+        "求和与积分：$\\sum_{i=1}^{n}i=\\frac{n(n+1)}{2}$，$\\int_0^\\infty e^{-x}\\,dx=1$，$\\lim_{x\\to0}\\frac{\\sin x}{x}=1$。\n\n"
+        "$$\n"
+        "\\begin{pmatrix}\n"
+        "a & b \\\\\n"
+        "c & d\n"
+        "\\end{pmatrix}\n"
+        "$$\n\n"
+        "> 价格防误判：今天花了 $5，明天预计花 $10，总价为 $100。\n"
+        "> 代码防误判：行内 `$x^2$` 保持原文。\n\n"
+        "```tex\n"
+        "$E=mc^2$\n"
+        "```\n";
+
+    air_md_doc_t doc;
+    assert(air_md_parse(test_md, &doc) == true);
+    assert(doc.used_fast_path == false);
+    assert(doc.heading_count == 1);
+    assert(doc.code_block_count == 1);
+    assert(doc.inline_math_count == 7);
+    assert(doc.display_math_count == 2);
+
+    assert(doc_has_math_latex(&doc, false, "a^2+b^2=c^2"));
+    assert(doc_has_math_latex(&doc, false, "x=2"));
+    assert(doc_has_math_latex(&doc, false, "y=x^2=4"));
+    assert(doc_has_math_latex(&doc, false, "ax^2+bx+c=0"));
+    assert(doc_has_math_latex(&doc, false, "\\sum_{i=1}^{n}i=\\frac{n(n+1)}{2}"));
+    assert(doc_has_math_latex(&doc, false, "\\int_0^\\infty e^{-x}\\,dx=1"));
+    assert(doc_has_math_latex(&doc, false, "\\lim_{x\\to0}\\frac{\\sin x}{x}=1"));
+    assert(doc_has_math_latex(&doc, true, "x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}"));
+    assert(doc_has_math_latex(&doc, true, "\\begin{pmatrix}\na & b \\\\\nc & d\n\\end{pmatrix}"));
+
+    /* Ensure currency and code spans in test.md were NOT misparsed as math */
+    assert(!doc_has_math_latex(&doc, false, "E=mc^2"));
+    assert(!doc_has_math_latex(&doc, false, "x^2"));
+    assert(!doc_has_math_latex(&doc, false, "5"));
+    assert(!doc_has_math_latex(&doc, false, "10"));
+    assert(!doc_has_math_latex(&doc, false, "100"));
+
+    /* Verify complexity guard passes for all extracted formulas in test.md */
+    AirMathComplexityLimits lim = air_math_default_limits();
+    for (size_t b = 0; b < doc.block_count; b++) {
+        for (size_t s = 0; s < doc.blocks[b].span_count; s++) {
+            const air_md_span_t *sp = &doc.blocks[b].spans[s];
+            if (sp->latex) {
+                assert(air_math_check_complexity(sp->latex, strlen(sp->latex), &lim) == AIR_MATH_FALLBACK_NONE);
+            }
+        }
+    }
+    air_md_doc_free(&doc);
+
+    /* Pure 3-field deepseek.json must stay PLAIN and never trigger Markdown/math */
+    const char *deepseek_json =
+        "{\n"
+        "  \"llmUrl\": \"https://api.deepseek.com\",\n"
+        "  \"llmApiKey\": \"\",\n"
+        "  \"llmModel\": \"deepseek-flash\"\n"
+        "}\n";
+    const char *deepseek_json_key =
+        "{\n"
+        "  \"llmUrl\": \"https://api.deepseek.com\",\n"
+        "  \"llmApiKey\": \"sk-secret-value\",\n"
+        "  \"llmModel\": \"deepseek-flash\"\n"
+        "}\n";
+    assert(air_richtext_detect_kind(deepseek_json) == AIR_RICHTEXT_KIND_PLAIN);
+    assert(air_richtext_is_json_document(deepseek_json, strlen(deepseek_json)) == true);
+    assert(air_md_parse(deepseek_json, &doc) == true);
+    assert(doc.used_fast_path == true);
+    assert(doc.inline_math_count == 0 && doc.display_math_count == 0);
+    air_md_doc_free(&doc);
+
+    assert(air_richtext_detect_kind(deepseek_json_key) == AIR_RICHTEXT_KIND_PLAIN);
+    assert(air_richtext_is_json_document(deepseek_json_key, strlen(deepseek_json_key)) == true);
+
+    /* Conversation-level richtext bypass policy */
+    assert(air_is_protected_config_account("config@airbanner7") == true);
+    assert(air_is_protected_config_account("config@airvoice7") == true);
+    assert(air_is_protected_config_account("deepseek@airimessage7") == false);
+    assert(air_is_protected_config_account("test@airimessage7") == false);
+    assert(air_is_deepseek_account("iMessage;-;mailto:DeepSeek@AirImessage7") == true);
+    assert(air_is_pure_json_object_text(deepseek_json, strlen(deepseek_json)) == true);
+    assert(air_is_pure_json_object_text("  {\"llmModel\":\"deepseek-flash\"}  ", 32) == true);
+    assert(air_is_pure_json_object_text(test_md, strlen(test_md)) == false);
+
+    assert(air_should_bypass_richtext_for_conversation("config@airbanner7", "# Title $x$", 11) == true);
+    assert(air_should_bypass_richtext_for_conversation("config@airvoice7", "# Title $x$", 11) == true);
+    assert(air_should_bypass_richtext_for_conversation("deepseek@airimessage7", deepseek_json, strlen(deepseek_json)) == true);
+    assert(air_should_bypass_richtext_for_conversation("iMessage;-;deepseek@airimessage7", deepseek_json_key, strlen(deepseek_json_key)) == true);
+    const char *ds_md_reply = "# 推导\n\n公式 $a^2+b^2=c^2$";
+    assert(air_should_bypass_richtext_for_conversation("deepseek@airimessage7", ds_md_reply, strlen(ds_md_reply)) == false);
+    assert(air_should_bypass_richtext_for_conversation("test@airimessage7", test_md, strlen(test_md)) == false);
+    assert(air_should_bypass_richtext_for_conversation("test@airimessage7", "{\"a\":1}", 7) == false);
+}
+
 int main(void) {
     test_group1_markdown();
     test_group2_math_syntax();
     test_group3_mixed_layout();
     test_group4_edge_inputs();
+    test_user_testmd_sample_and_pure_json();
     test_group7_stress();
     printf("[PASS] test_richtext_core: all Markdown, LaTeX math, mixed, edge-case, and stress assertions passed.\n");
     return 0;

@@ -67,6 +67,24 @@ BOOL AirRichTextIsProtectedConfigAccount(NSString *identifier) {
     return air_is_protected_config_account(utf8) ? YES : NO;
 }
 
+BOOL AirRichTextIsDeepSeekAccount(NSString *identifier) {
+    if (![identifier isKindOfClass:[NSString class]] || identifier.length == 0) {
+        return NO;
+    }
+    const char *utf8 = [identifier UTF8String];
+    if (!utf8) return NO;
+    return air_is_deepseek_account(utf8) ? YES : NO;
+}
+
+BOOL AirRichTextTextIsPureJSONObject(NSString *text) {
+    if (![text isKindOfClass:[NSString class]] || text.length < 2) {
+        return NO;
+    }
+    const char *utf8 = [text UTF8String];
+    if (!utf8) return NO;
+    return air_is_pure_json_object_text(utf8, strlen(utf8)) ? YES : NO;
+}
+
 BOOL AirRichTextIsEnabled(void) {
     return IsCurrentProcessMobileSMS() && IsBridgeEnabledNow();
 }
@@ -383,6 +401,14 @@ static NSAttributedString *RenderSanitizedHTMLAttributed(NSString *rawText, AirR
     }
 
     if (![rawText isKindOfClass:[NSString class]] || rawText.length == 0) {
+        return input;
+    }
+
+    if (context && AirRichTextIsDeepSeekAccount(context.chatIdentifier) &&
+        AirRichTextTextIsPureJSONObject(rawText)) {
+        AirRichTextDiagLog(AIR_LOG_TAG_RICHTEXT,
+                           @"bypass deepseek json message len=%lu",
+                           (unsigned long)rawText.length);
         return input;
     }
 

@@ -13,12 +13,18 @@
 #define CONFIG_SOCKET APP_RUNTIME_DIR "/config.sock"
 #define MAX_FRAME (256 * 1024)
 
-static inline void SetTimeouts(int fd) {
-    struct timeval timeout = { 3, 0 };
+static inline void SetTimeoutsSeconds(int fd, int seconds) {
+    if (fd < 0) return;
+    int clamped = seconds > 0 ? seconds : 3;
+    struct timeval timeout = { clamped, 0 };
     int yes = 1;
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+}
+
+static inline void SetTimeouts(int fd) {
+    SetTimeoutsSeconds(fd, 3);
 }
 
 static inline BOOL TransferBytes(int fd, void *buf, size_t size, BOOL sendBytes) {

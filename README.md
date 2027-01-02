@@ -6,7 +6,7 @@
 
 仅在 `MobileSMS` 进程中启用富文本与数学排版（`SpringBoard` 与 `imagent` 不初始化任何排版引擎、字体或 TextKit Hook），并且仅对普通消息生效：
 
-- **配置会话保护**：`config@airbanner7` 与 `config@airvoice7` 会话始终保持纯文本显示，不进入 Markdown/数学解析与长期缓存，避免配置 JSON 被改写或残留。
+- **配置会话保护**：`config@airbanner7` 与 `config@airvoice7` 会话始终保持纯文本显示，不进入 Markdown/数学解析与长期缓存，避免配置 JSON 被改写或残留；`deepseek@airimessage7` 会话仅对纯 JSON 对象消息（`{...}`，如 `deepseek.json`）旁路富文本与长期缓存以保护 `llmApiKey`，其非 JSON 的 Markdown / LaTeX 问答回复以及 `test@airimessage7` 的 `test.md` 回复均正常进入纯矢量富文本渲染。
 - **原生内容保护**：普通无标记文本走快速路径零开销透传；带原生图片/媒体附件的消息保持原样；长按复制优先还原原始 Markdown / LaTeX 文本，不输出 `U+FFFC` 占位符。
 
 ### 支持的 Markdown 语法
@@ -30,7 +30,7 @@
 - **独立公式**：`$$\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$` 或 `\[\int_0^{\infty} e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}\]`
 - **常用数学结构**：上下标、分式（`\frac`）、根号（`\sqrt`）、求和/积分/极限（`\sum`、`\int`、`\lim`）、希腊字母、算子与矩阵（`\begin{pmatrix}...\end{pmatrix}` 等）
 - **防误判与安全回退**：
-  - 代码块、行内代码、转义 `\$`、常见货币金额（`$5`、`$10`、`$100`）及 JSON 对象不会被误判为数学公式；
+  - 代码块、行内代码、转义 `\$`、常见货币金额（`$5`、`$10`、`$100`，含中英文标点如 `$100。`）及 JSON 对象不会被误判为数学公式；单 `$` 行内公式严格限制在单行内且不跨越行内代码反引号；
   - 未闭合公式、不支持的宏命令、超出复杂度保护阈值（单公式最大 2048 字节、单条消息最多 64 个公式、嵌套深度 ≤ 16、矩阵 ≤ 10×10 且单元格 ≤ 64）或字体不可用时，安全回退为原始 LaTeX 文本，绝不导致 `MobileSMS` 崩溃；
   - 超宽公式按气泡实际可用宽度等比缩放并同步更新 `width`/`ascent`/`descent`；当缩放比低于最小可读阈值 `0.55` 时自动回退原文，不横向压扁或裁剪。
 
@@ -38,7 +38,7 @@
 
 ```text
 原始消息 (CKTextBalloonView / CKBalloonTextView)
-  ├─ 配置会话 / 原生媒体附件 / 纯文本 ──► 直接透传
+  ├─ config@* / deepseek@* 纯 JSON / 原生媒体附件 / 纯文本 ──► 直接透传
   └─ AirRichTextRenderer（三级有界 NSCache + 内存警告自动清理）
        └─ AirMarkdownParser (md4c v0.6.0)
             └─ AirMathRenderer (iosMath 2.5.0: MTMathListBuilder -> MTMathList -> MTTypesetter -> MTMathListDisplay)
@@ -67,21 +67,43 @@
   - 轻量 HTML 消息分支仍沿用 UIKit `NSHTMLTextDocumentType` 在主线程导入，可能于气泡测量（`sizeThatFits:`）期间触发嵌套 runloop，存在布局重入风险，已列为真机重点复核项；
   - iOS 7.x 真机上的气泡视觉对齐、横竖屏切换、滚动帧率与零图像附件渲染细节以实机复核为准（详见 `test_report.md`）。
 
-## 配置会话
+## 内置本地会话（配置、DeepSeek 与渲染测试）
 
-先安装对应应用并确认其配置文件存在。新建单人会话，收件人使用下表地址。
+新建单人会话，收件人使用下表地址（群聊均不触发本地交互）：
 
-| 收件人 | 目标文件 | 可发送的局部修改 |
+| 收件人 | 目标文件 | 用途与示例 |
 | --- | --- | --- |
-| `config@airbanner7` | `/var/mobile/Library/AirBanner7/config.json` | `{"banner":{"show_title":false}}` |
-| `config@airvoice7` | `/var/mobile/Library/AirVoice7/config.json` | `{"timeoutMs":12000}` |
+| `config@airbanner7` | `/var/mobile/Library/AirBanner7/config.json` | 局部 JSON 修改，如 `{"banner":{"show_title":false}}` |
+| `config@airvoice7` | `/var/mobile/Library/AirVoice7/config.json` | 局部 JSON 修改，如 `{"timeoutMs":12000}` |
+| `deepseek@airimessage7` | `/var/mobile/Library/AirImessage7/deepseek.json`（`0600`） | DeepSeek 联网问答与配置管理，支持 `{"llmUrl","llmApiKey","llmModel"}` |
+| `test@airimessage7` | `/var/mobile/Library/AirImessage7/test.md`（`0644`） | 发送任意消息即返回内置 Markdown + LaTeX 测试样例，用于验证纯矢量渲染 |
 
-- 发送普通文字（包括 `apps`）可查看当前 JSON。密钥原样显示在聊天记录中，分享截图和备份时请注意。
+### `config@airbanner7` 与 `config@airvoice7`
+- 先安装对应应用并确认其配置文件存在。发送普通文字（包括 `apps`）可查看当前 JSON。密钥原样显示在聊天记录中，分享截图和备份时请注意。
 - 发送 JSON 对象时，按目标应用校验字段和类型，递归合并，数组整体替换。空的嵌套对象可清空对应分组。成功落盘后回复“收到！”。格式错误、文件缺失或保存失败时返回提示。
 - AirBanner7 支持 `banner` 和最多 32 个 `apps` 覆盖项。位置比例 0 到 1，字号非负。AirVoice7 支持 ASR、LLM 的 URL、密钥和模型名、唤醒词数组和 1 到 15000 毫秒的整数超时。
-- 其他联系人不访问配置，不收到自动文字回复。已登录时普通消息沿用原有发送流程。群聊不参与配置。
-- MobileSMS 同时监听 CKTranscriptController、CKConversation 和 IMChat 发送入口。优先使用当前会话的原生输入状态。若没有可用的输入消息或没有显示原生气泡，则在当前会话输入栏上方挂载 ChatKit 的 CKTypingIndicatorLayer。连续发送共享提示，来信、切换会话或关闭开关时撤回。该提示是本机模拟，不能据此判断对方是否真的在输入。
-- 配置服务以 mobile 运行，通过本地 Unix 套接字按顺序处理请求。收到撤回通知后处理配置。若系统没有提供一致的消息 GUID 或进程退出，最多等待 6 秒。普通账号不生成自动回复。
+
+### `deepseek@airimessage7`（DeepSeek 联网问答）
+- DEB 安装时自动初始化 `/var/mobile/Library/AirImessage7/deepseek.json`（权限 `0600`，`mobile:mobile`），默认内容为 3 个标准字段：
+  ```json
+  {
+    "llmUrl": "https://api.deepseek.com",
+    "llmApiKey": "",
+    "llmModel": "deepseek-flash"
+  }
+  ```
+- **首次激活 / 建立对话自动发送配置**：首次激活开关或打开/新建 `deepseek@airimessage7` 会话且尚未写入 `.deepseek_init_sent` 标记时，自动拉取并注入当前 `deepseek.json` 原文作为初始消息（以纯文本显示，不进入富文本解析与长期缓存），方便直接复制修改。
+- **修改配置**：发送以 `{` 开头且以 `}` 结尾的 JSON 对象（仅允许 `llmUrl`、`llmApiKey`、`llmModel` 三个字段，校验合法 `http(s)://` URL 与非空模型名），合并写盘（`0600`）成功后回复“收到！”，非法 JSON/字段返回“配置格式错误，未修改。”。
+- **联网问答**：发送普通文本时，若 `llmApiKey` 为空则回传当前 `deepseek.json` 提示填写密钥；若已配置 `llmApiKey`，守护进程通过 iOS 7 原生 `NSURLSession`（`ephemeralSessionConfiguration`，60 秒请求超时，自动拼接 `/chat/completions`，不向日志或错误提示泄露 `llmApiKey`）并发调用接口，将返回的 Markdown + LaTeX 正文注入气泡并由纯矢量引擎渲染。
+
+### `test@airimessage7`（富文本与公式测试）
+- DEB 安装时自动初始化 `/var/mobile/Library/AirImessage7/test.md`（权限 `0644`），内含 `# 一元二次方程与混合测试`、粗体、Emoji、7 个行内公式、2 个独立公式（含求根公式与 `pmatrix` 矩阵）、价格防误判（`$5`/`$10`/`$100。`）及行内/围栏代码防误判样例。
+- 在 `test@airimessage7` 单聊中发送任意文字，即会原样读取并返回 `test.md` 内容，直接验证 `md4c` + `iosMath` 纯矢量渲染效果。
+
+### 输入动画与本地通道机制
+- 其他联系人不访问本地配置，不收到自动文字回复。已登录时普通消息沿用原有发送流程。群聊不参与本地配置或问答。
+- MobileSMS 同时监听 CKTranscriptController、CKConversation 和 IMChat 发送入口。优先使用当前会话的原生输入状态；若没有可用的输入消息或未显示原生气泡，则在当前发出消息下方**新起一行**挂载 ChatKit 的 `CKTypingIndicatorLayer`，同时平滑增加 `UICollectionView` 底部留白并向下滚动（避免遮挡刚发出的气泡），在动画结束、来信、切换会话或关闭开关时平滑恢复留白并向上回滚（防重复叠加与外部 inset 变更覆盖，不残留底部空白）。该提示是本机模拟，不能据此判断对方是否真的在输入。
+- 守护进程 `airimessage7d` 以 `mobile` 运行，通过本地 Unix 套接字（`config.sock`）并发处理连接（文件读写与 JS 校验串行加锁），`config@*` 与 `test@airimessage7` 使用独立串行队列与 3 秒超时，`deepseek@airimessage7` 使用独立队列与 65 秒 IPC 超时，互不阻塞。收到输入提示结束通知后下发请求；若系统没有提供一致的消息 GUID 或进程退出，最多等待 6 秒。
 
 ## 桌面开关与真机排查
 

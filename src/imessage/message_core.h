@@ -51,6 +51,11 @@ bool imb_should_spoof_capability(bool bridge_enabled, const char *capability_nam
 bool imb_is_imessage_service_name(const char *service_name);
 
 const char *imb_config_account(const char *handle, unsigned char style);
+bool imb_is_deepseek_account(const char *handle, unsigned char style);
+bool imb_is_test_account(const char *handle, unsigned char style);
+int imb_account_ipc_timeout_sec(const char *canonical_account);
+bool imb_has_deepseek_init_sent(const char *dir_path);
+bool imb_mark_deepseek_init_sent(const char *dir_path);
 bool imb_should_intercept_outgoing_for_account(bool bridge_enabled,
                                                bool has_real_account,
                                                const char *recipient,

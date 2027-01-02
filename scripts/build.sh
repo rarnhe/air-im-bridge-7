@@ -298,9 +298,53 @@ fi
 if [ ! -f ${RUNTIME_DIR}/state ]; then
     printf "0" > ${RUNTIME_DIR}/state
 fi
+AIR_RT_DIR="${RUNTIME_DIR}"
+EOF
+cat >> "${DEB_WORK}/DEBIAN/postinst" <<'POSTINST_FILES_EOF'
+if [ ! -f "${AIR_RT_DIR}/deepseek.json" ]; then
+    cat > "${AIR_RT_DIR}/deepseek.json" <<'DEEPSEEK_EOF'
+{
+  "llmUrl": "https://api.deepseek.com",
+  "llmApiKey": "",
+  "llmModel": "deepseek-flash"
+}
+DEEPSEEK_EOF
+fi
+if [ ! -f "${AIR_RT_DIR}/test.md" ]; then
+    cat > "${AIR_RT_DIR}/test.md" <<'TESTMD_EOF'
+# 一元二次方程与混合测试
+
+根据**勾股定理**，有 $a^2+b^2=c^2$。当 $x=2$ 时，$y=x^2=4$。😊
+
+对于 $ax^2+bx+c=0$，其求根公式为：
+
+$$
+x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}
+$$
+
+求和与积分：$\sum_{i=1}^{n}i=\frac{n(n+1)}{2}$，$\int_0^\infty e^{-x}\,dx=1$，$\lim_{x\to0}\frac{\sin x}{x}=1$。
+
+$$
+\begin{pmatrix}
+a & b \\
+c & d
+\end{pmatrix}
+$$
+
+> 价格防误判：今天花了 $5，明天预计花 $10，总价为 $100。
+> 代码防误判：行内 `$x^2$` 保持原文。
+
+```tex
+$E=mc^2$
+```
+TESTMD_EOF
+fi
+POSTINST_FILES_EOF
+cat >> "${DEB_WORK}/DEBIAN/postinst" <<EOF
 chown -R mobile:mobile ${RUNTIME_DIR} 2>/dev/null || true
 chmod 0755 ${RUNTIME_DIR} ${RUNTIME_DIR}/fonts 2>/dev/null || true
-chmod 0644 ${RUNTIME_DIR}/state ${RUNTIME_DIR}/fonts/latinmodern-math.otf ${RUNTIME_DIR}/fonts/latinmodern-math.plist 2>/dev/null || true
+chmod 0644 ${RUNTIME_DIR}/state ${RUNTIME_DIR}/test.md ${RUNTIME_DIR}/fonts/latinmodern-math.otf ${RUNTIME_DIR}/fonts/latinmodern-math.plist 2>/dev/null || true
+chmod 0600 ${RUNTIME_DIR}/deepseek.json 2>/dev/null || true
 chown root:wheel \
     /Library/LaunchDaemons/${DAEMON_LABEL}.plist \
     /usr/local/bin/${DAEMON_NAME} \

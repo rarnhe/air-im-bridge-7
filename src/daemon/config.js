@@ -3,6 +3,7 @@ function configCommand(account, input, current) {
     "use strict";
     function object(x) { return x !== null && typeof x === "object" && !Array.isArray(x); }
     function string(x) { return typeof x === "string"; }
+    function trimStr(x) { return string(x) ? x.replace(/^\s+|\s+$/g, "") : ""; }
     function fits(x, max) {
         return string(x) && x.indexOf("\u0000") < 0 && encodeURIComponent(x).replace(/%../g, "_").length < max;
     }
@@ -41,16 +42,16 @@ function configCommand(account, input, current) {
         default: return false;
         }
     }
-    var validate = account === "config@airbanner7" ? banner :
-                   account === "config@airvoice7" ? voice : null;
-    if (!validate) return null;
-    var invalid = {error:"配置格式错误，未修改。"};
-    var patch, config;
-    try { patch = JSON.parse(input); }
-    catch (e) {
-        if (/^\s*[\[{"\]]/.test(input)) return invalid;
-        try { return object(JSON.parse(current)) ? {reply:current} : invalid; }
-        catch (badFile) { return {error:"无法读取配置。"}; }
+    function deepseek(k, v) {
+        switch (k) {
+        case "llmUrl":
+            return string(v) && v.indexOf("\u0000") < 0 && /^https?:\/\/[^\s/?#]+(?:[/?#]\S*)?$/i.test(v);
+        case "llmApiKey":
+            return string(v) && v.indexOf("\u0000") < 0;
+        case "llmModel":
+            return string(v) && v.indexOf("\u0000") < 0 && trimStr(v).length > 0;
+        default: return false;
+        }
     }
     function merge(target, changes) {
         Object.keys(changes).forEach(function (k) {
@@ -58,6 +59,52 @@ function configCommand(account, input, current) {
                 merge(target[k], changes[k]);
             } else target[k] = changes[k];
         });
+    }
+    var invalid = {error:"配置格式错误，未修改。"};
+    if (account === "deepseek@airimessage7") {
+        var trimmed = trimStr(input);
+        var dsConfig;
+        if (trimmed.length >= 2 && trimmed.charAt(0) === "{" && trimmed.charAt(trimmed.length - 1) === "}") {
+            try {
+                var dsPatch = JSON.parse(trimmed);
+                if (!fields(dsPatch, deepseek) || !Object.keys(dsPatch).length) return invalid;
+                dsConfig = JSON.parse(current);
+                if (!object(dsConfig)) return invalid;
+                merge(dsConfig, dsPatch);
+                return (fields(dsConfig, deepseek) &&
+                        string(dsConfig.llmUrl) &&
+                        string(dsConfig.llmApiKey) &&
+                        string(dsConfig.llmModel))
+                    ? {write:JSON.stringify(dsConfig, null, 2)}
+                    : invalid;
+            } catch (dsErr) {
+                return invalid;
+            }
+        }
+        try {
+            dsConfig = JSON.parse(current);
+            if (!object(dsConfig) || !fields(dsConfig, deepseek) ||
+                !string(dsConfig.llmUrl) || !string(dsConfig.llmApiKey) || !string(dsConfig.llmModel)) {
+                return {error:"无法读取配置。"};
+            }
+        } catch (dsBadFile) {
+            return {error:"无法读取配置。"};
+        }
+        if (trimStr(dsConfig.llmApiKey).length === 0) {
+            return {reply:current};
+        }
+        return {callDeepSeek:true, config:dsConfig, prompt:input};
+    }
+
+    var validate = account === "config@airbanner7" ? banner :
+                   account === "config@airvoice7" ? voice : null;
+    if (!validate) return null;
+    var patch, config;
+    try { patch = JSON.parse(input); }
+    catch (e) {
+        if (/^\s*[\[{"\]]/.test(input)) return invalid;
+        try { return object(JSON.parse(current)) ? {reply:current} : invalid; }
+        catch (badFile) { return {error:"无法读取配置。"}; }
     }
     try {
         if (!fields(patch, validate) || !Object.keys(patch).length) return invalid;

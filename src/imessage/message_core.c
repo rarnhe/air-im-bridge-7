@@ -161,5 +161,55 @@ const char *imb_config_account(const char *handle, unsigned char style) {
     if (imb_ascii_strncasecmp(handle, "mailto:", 7) == 0) handle += 7;
     if (imb_ascii_iequal(handle, "config@airbanner7")) return "config@airbanner7";
     if (imb_ascii_iequal(handle, "config@airvoice7")) return "config@airvoice7";
+    if (imb_ascii_iequal(handle, "deepseek@airimessage7")) return "deepseek@airimessage7";
+    if (imb_ascii_iequal(handle, "test@airimessage7")) return "test@airimessage7";
     return NULL;
+}
+
+bool imb_is_deepseek_account(const char *handle, unsigned char style) {
+    const char *acct = imb_config_account(handle, style);
+    return acct != NULL && strcmp(acct, "deepseek@airimessage7") == 0;
+}
+
+bool imb_is_test_account(const char *handle, unsigned char style) {
+    const char *acct = imb_config_account(handle, style);
+    return acct != NULL && strcmp(acct, "test@airimessage7") == 0;
+}
+
+int imb_account_ipc_timeout_sec(const char *canonical_account) {
+    if (canonical_account && imb_ascii_iequal(canonical_account, "deepseek@airimessage7")) {
+        return 65;
+    }
+    return 3;
+}
+
+bool imb_has_deepseek_init_sent(const char *dir_path) {
+    const char *base = (dir_path && dir_path[0] != '\0') ? dir_path : imb_get_bridge_dir();
+    char path[1024];
+    int n = snprintf(path, sizeof(path), "%s/.deepseek_init_sent", base);
+    if (n <= 0 || (size_t)n >= sizeof(path)) {
+        return false;
+    }
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        return false;
+    }
+    fclose(fp);
+    return true;
+}
+
+bool imb_mark_deepseek_init_sent(const char *dir_path) {
+    const char *base = (dir_path && dir_path[0] != '\0') ? dir_path : imb_get_bridge_dir();
+    char path[1024];
+    int n = snprintf(path, sizeof(path), "%s/.deepseek_init_sent", base);
+    if (n <= 0 || (size_t)n >= sizeof(path)) {
+        return false;
+    }
+    FILE *fp = fopen(path, "w");
+    if (!fp) {
+        return false;
+    }
+    fputs("1\n", fp);
+    fclose(fp);
+    return true;
 }

@@ -548,6 +548,22 @@ function verifyDeb(): void {
     assert.ok(postinstText.includes(`${m.runtimeDir}/state`), `DEBIAN/postinst missing ${m.runtimeDir}/state initialization`);
     assert.ok(postinstText.includes(`${m.runtimeDir}/fonts`), `DEBIAN/postinst missing ${m.runtimeDir}/fonts initialization`);
     assert.ok(postinstText.includes('latinmodern-math.otf') && postinstText.includes('latinmodern-math.plist'), 'DEBIAN/postinst missing math font permissions setup');
+    assert.ok(
+      postinstText.includes('deepseek.json') &&
+        postinstText.includes('"llmUrl": "https://api.deepseek.com"') &&
+        postinstText.includes('"llmApiKey": ""') &&
+        postinstText.includes('"llmModel": "deepseek-flash"') &&
+        !postinstText.includes('"api_url"'),
+      'DEBIAN/postinst missing 3-field deepseek.json initialization'
+    );
+    assert.ok(postinstText.includes('chmod 0600') && postinstText.includes('deepseek.json'), 'DEBIAN/postinst must enforce 0600 on deepseek.json');
+    assert.ok(
+      postinstText.includes('test.md') &&
+        postinstText.includes('# 一元二次方程与混合测试') &&
+        postinstText.includes('总价为 $100。'),
+      'DEBIAN/postinst missing verbatim test.md initialization'
+    );
+    assert.ok(postinstText.includes('chmod 0644') && postinstText.includes('test.md'), 'DEBIAN/postinst must enforce 0644 on test.md');
     assert.ok(!postinstText.includes("banner.json"));
     assert.ok(postinstText.includes('chown root:wheel'), 'DEBIAN/postinst missing chown root:wheel');
     assert.ok(postinstText.includes(`launchctl load -w /Library/LaunchDaemons/${m.daemonLabel}.plist`), 'DEBIAN/postinst missing LaunchDaemon load');

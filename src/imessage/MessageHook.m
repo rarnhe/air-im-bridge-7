@@ -21,9 +21,14 @@
 
 #import "Hooks.h"
 static const char *kNotifyState = APP_NOTIFY_PREFIX ".state";
+static const char *kNotifyDeepSeekInit = APP_NOTIFY_PREFIX ".deepseek.init";
 static int gStateToken = NOTIFY_TOKEN_INVALID;
 static int gStateWatch = NOTIFY_TOKEN_INVALID;
+static int gDeepSeekInitWatch = NOTIFY_TOKEN_INVALID;
 static __weak id gActiveSession = nil;
+static pthread_mutex_t gDeepSeekInitLock = PTHREAD_MUTEX_INITIALIZER;
+static BOOL gDeepSeekInitInFlight = NO;
+static BOOL gDeepSeekInitCompleted = NO;
 
 void MsgHookLog(NSString *msg) {
     if (!msg) return;
@@ -529,10 +534,44 @@ static BOOL IsIDSServiceIMessage(id service) {
     return IsIMessageServiceObject(service);
 }
 
+static void MaybePostDeepSeekInitFromRecipientObj(id recipientObj) {
+    if (!gIsMobileSMS || !IsBridgeEnabledNow() || !recipientObj) return;
+    NSString *ident = nil;
+    if ([recipientObj isKindOfClass:[NSString class]]) {
+        ident = (NSString *)recipientObj;
+    } else if ([recipientObj respondsToSelector:@selector(ID)]) {
+        id raw = [recipientObj ID];
+        if ([raw isKindOfClass:[NSString class]]) ident = (NSString *)raw;
+    } else if ([recipientObj respondsToSelector:@selector(chatIdentifier)]) {
+        id raw = [recipientObj chatIdentifier];
+        if ([raw isKindOfClass:[NSString class]]) ident = (NSString *)raw;
+    }
+    if (!ident.length) return;
+    if (!imb_is_deepseek_account(ident.UTF8String, '-')) return;
+    if (imb_has_deepseek_init_sent(NULL)) return;
+    static time_t sLastPost = 0;
+    time_t now = time(NULL);
+    if (now - sLastPost < 2) return;
+    sLastPost = now;
+    notify_post(kNotifyDeepSeekInit);
+}
+
+static void MaybePostDeepSeekInitFromRecipients(id recipients) {
+    if (!gIsMobileSMS || !IsBridgeEnabledNow() || !recipients) return;
+    if ([recipients conformsToProtocol:@protocol(NSFastEnumeration)]) {
+        for (id r in recipients) {
+            MaybePostDeepSeekInitFromRecipientObj(r);
+        }
+    } else {
+        MaybePostDeepSeekInitFromRecipientObj(recipients);
+    }
+}
+
 static BOOL HandleIDSPluralStatusQuery(id destinations, id service, id queue, id completionBlock) {
     if (!IsBridgeEnabledNow() || !IsIDSServiceIMessage(service)) {
         return NO;
     }
+    MaybePostDeepSeekInitFromRecipients(destinations);
     NSMutableDictionary *statusDict = [NSMutableDictionary dictionary];
     if ([destinations conformsToProtocol:@protocol(NSFastEnumeration)]) {
         for (id dest in destinations) {
@@ -552,10 +591,10 @@ static BOOL HandleIDSPluralStatusQuery(id destinations, id service, id queue, id
 }
 
 static BOOL HandleIDSSingularStatusQuery(id destination, id service, id queue, id completionBlock) {
-    (void)destination;
     if (!IsBridgeEnabledNow() || !IsIDSServiceIMessage(service)) {
         return NO;
     }
+    MaybePostDeepSeekInitFromRecipientObj(destination);
     if (completionBlock) {
         void (^cb)(long long) = [completionBlock copy];
         dispatch_queue_t q = queue ? (dispatch_queue_t)queue : dispatch_get_main_queue();
@@ -669,25 +708,37 @@ static id ResolveIMessageServiceFallback(void) {
 }
 
 static BOOL hook_CKConversation_canSendToRecipients(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
-    if (IsBridgeEnabledNow()) return YES;
+    if (IsBridgeEnabledNow()) {
+        MaybePostDeepSeekInitFromRecipients(recipients);
+        return YES;
+    }
     return orig_CKConversation_canSendToRecipients
         ? orig_CKConversation_canSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
 }
 
 static BOOL hook_CKConversation_canSendToRecipientsUnable(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
-    if (IsBridgeEnabledNow()) return YES;
+    if (IsBridgeEnabledNow()) {
+        MaybePostDeepSeekInitFromRecipients(recipients);
+        return YES;
+    }
     return orig_CKConversation_canSendToRecipientsUnable
         ? orig_CKConversation_canSendToRecipientsUnable(self, _cmd, recipients, attachments, alert) : NO;
 }
 
 static BOOL hook_CKConversation_iMsgCanSendToRecipients(id self, SEL _cmd, id recipients, id attachments, BOOL alert) {
-    if (IsBridgeEnabledNow()) return YES;
+    if (IsBridgeEnabledNow()) {
+        MaybePostDeepSeekInitFromRecipients(recipients);
+        return YES;
+    }
     return orig_CKConversation_iMsgCanSendToRecipients
         ? orig_CKConversation_iMsgCanSendToRecipients(self, _cmd, recipients, attachments, alert) : NO;
 }
 
 static BOOL hook_CKConversation_canSendToRecipientsMadrid(id self, SEL _cmd, id recipients, id attachments, BOOL alert, BOOL isMadrid) {
-    if (IsBridgeEnabledNow()) return YES;
+    if (IsBridgeEnabledNow()) {
+        MaybePostDeepSeekInitFromRecipients(recipients);
+        return YES;
+    }
     return orig_CKConversation_canSendToRecipientsMadrid
         ? orig_CKConversation_canSendToRecipientsMadrid(self, _cmd, recipients, attachments, alert, isMadrid) : NO;
 }
@@ -1263,37 +1314,73 @@ static NSString *ExtractMessageGuid(id message) {
 }
 
 static void InjectReply(id session, NSString *sender, NSString *text, unsigned char style);
+static void TriggerDeepSeekInitialMessageIfNeeded(id preferredSession);
+
+static dispatch_queue_t GetConfigCommandQueue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("airimessage7.commands", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+
+static dispatch_queue_t GetDeepSeekCommandQueue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("airimessage7.deepseek", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+
+static NSString *SendConfigSocketRequest(NSDictionary *payload, int timeoutSec) {
+    if (!payload) return nil;
+    NSData *request = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!request) return nil;
+    NSString *reply = nil;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd >= 0) {
+        SetTimeoutsSeconds(fd, timeoutSec);
+        struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = CONFIG_SOCKET};
+        if (!connect(fd, (struct sockaddr *)&address, sizeof(address)) && SendFrame(fd, request)) {
+            NSData *data = ReadFrame(fd);
+            if (data) reply = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        }
+        close(fd);
+    }
+    return reply;
+}
+
+static void MarkDeepSeekInitCompleted(void) {
+    (void)imb_mark_deepseek_init_sent(NULL);
+    pthread_mutex_lock(&gDeepSeekInitLock);
+    gDeepSeekInitCompleted = YES;
+    pthread_mutex_unlock(&gDeepSeekInitLock);
+}
 
 static void QueueConfig(id session, NSString *sender, NSString *text, NSString *guid, unsigned char style) {
-    // Keep requests in send order even if the UI finishes multiple indicators at once.
-    static dispatch_queue_t requests;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ requests = dispatch_queue_create("airimessage7.commands", DISPATCH_QUEUE_SERIAL); });
+    // Keep requests in send order per channel without letting DeepSeek network calls block config/test.
+    BOOL isDeepSeek = imb_is_deepseek_account(sender.UTF8String, '-') ? YES : NO;
+    BOOL isTest = imb_is_test_account(sender.UTF8String, '-') ? YES : NO;
+    int timeoutSec = imb_account_ipc_timeout_sec(sender.UTF8String);
+    dispatch_queue_t targetQueue = isDeepSeek ? GetDeepSeekCommandQueue() : GetConfigCommandQueue();
+
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block int token = NOTIFY_TOKEN_INVALID;
     notify_register_dispatch(TypingDone(guid).UTF8String, &token, dispatch_get_main_queue(),
-                             ^(int t){ dispatch_semaphore_signal(done); });
+                             ^(int t){ (void)t; dispatch_semaphore_signal(done); });
     dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, 6 * NSEC_PER_SEC);
-    dispatch_async(requests, ^{
+    dispatch_async(targetQueue, ^{
         // MobileSMS may have exited or used a different GUID. Never block imagent's main thread.
         long timedOut = dispatch_semaphore_wait(done, deadline);
         MsgHookLog(timedOut ? @"reply: typing timeout" : @"reply: typing ended");
         if (token != NOTIFY_TOKEN_INVALID) notify_cancel(token);
         if (!IsBridgeEnabledNow()) return;
-        NSData *request = [NSJSONSerialization dataWithJSONObject:@{@"account":sender, @"text":text}
-                                                        options:0 error:nil];
-        NSString *reply = nil;
-        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (fd >= 0) {
-            SetTimeouts(fd);
-            struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = CONFIG_SOCKET};
-            if (!connect(fd, (struct sockaddr *)&address, sizeof(address)) && SendFrame(fd, request)) {
-                NSData *data = ReadFrame(fd);
-                if (data) reply = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-            }
-            close(fd);
+        NSString *reply = SendConfigSocketRequest(@{@"account": sender, @"text": text}, timeoutSec);
+        if (isDeepSeek && reply.length > 0) {
+            MarkDeepSeekInitCompleted();
         }
-        InjectReply(session, sender, reply ?: @"无法确认配置状态，请重新查询。", style);
+        NSString *fallback = isDeepSeek
+            ? @"DeepSeek 服务暂不可用或请求超时，请稍后重试。"
+            : (isTest ? @"无法读取测试文件，请稍后重试。" : @"无法确认配置状态，请重新查询。");
+        InjectReply(session, sender, reply ?: fallback, style);
     });
 }
 
@@ -1548,6 +1635,9 @@ static void hook_IMDServiceSession_sessionDidBecomeActive(id self, SEL _cmd) {
     gActiveSession = self;
     if (orig_IMDServiceSession_sessionDidBecomeActive) {
         orig_IMDServiceSession_sessionDidBecomeActive(self, _cmd);
+    }
+    if (IsBridgeEnabledNow()) {
+        TriggerDeepSeekInitialMessageIfNeeded(self);
     }
 }
 
@@ -1809,6 +1899,63 @@ static void InjectReply(id session, NSString *sender, NSString *text, unsigned c
     });
 }
 
+static void TriggerDeepSeekInitialMessageIfNeeded(id preferredSession) {
+    if (gIsMobileSMS || !IsBridgeEnabledNow()) return;
+
+    pthread_mutex_lock(&gDeepSeekInitLock);
+    if (gDeepSeekInitCompleted || gDeepSeekInitInFlight) {
+        pthread_mutex_unlock(&gDeepSeekInitLock);
+        return;
+    }
+    if (imb_has_deepseek_init_sent(NULL)) {
+        gDeepSeekInitCompleted = YES;
+        pthread_mutex_unlock(&gDeepSeekInitLock);
+        return;
+    }
+    gDeepSeekInitInFlight = YES;
+    pthread_mutex_unlock(&gDeepSeekInitLock);
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id session = preferredSession ?: FindActiveIMessageSession();
+        if (!session || !IsBridgeEnabledNow()) {
+            pthread_mutex_lock(&gDeepSeekInitLock);
+            gDeepSeekInitInFlight = NO;
+            pthread_mutex_unlock(&gDeepSeekInitLock);
+            return;
+        }
+        dispatch_async(GetDeepSeekCommandQueue(), ^{
+            if (!IsBridgeEnabledNow()) {
+                pthread_mutex_lock(&gDeepSeekInitLock);
+                gDeepSeekInitInFlight = NO;
+                pthread_mutex_unlock(&gDeepSeekInitLock);
+                return;
+            }
+            NSDictionary *payload = @{
+                @"account": @"deepseek@airimessage7",
+                @"action": @"init",
+                @"text": @"init"
+            };
+            NSString *reply = SendConfigSocketRequest(payload, 5);
+            const char *utf8 = reply.length > 0 ? reply.UTF8String : NULL;
+            if (utf8 && air_is_pure_json_object_text(utf8, strlen(utf8))) {
+                BOOL marked = imb_mark_deepseek_init_sent(NULL) ? YES : NO;
+                pthread_mutex_lock(&gDeepSeekInitLock);
+                gDeepSeekInitCompleted = YES;
+                gDeepSeekInitInFlight = NO;
+                pthread_mutex_unlock(&gDeepSeekInitLock);
+                MsgHookLog([NSString stringWithFormat:@"[imagent] Injecting DeepSeek init config len=%lu marked=%d",
+                            (unsigned long)reply.length, marked ? 1 : 0]);
+                InjectReply(session, @"deepseek@airimessage7", reply, '-');
+            } else {
+                pthread_mutex_lock(&gDeepSeekInitLock);
+                gDeepSeekInitInFlight = NO;
+                pthread_mutex_unlock(&gDeepSeekInitLock);
+                MsgHookLog(@"[imagent] DeepSeek init fetch unavailable; will retry on next activation");
+            }
+        });
+    });
+}
+
 static void InstallHookIfPresent(Class cls, SEL sel, IMP hookImp, IMP *origOut) {
     if (!cls || !sel || !hookImp) return;
     if (class_getInstanceMethod(cls, sel)) {
@@ -1841,6 +1988,7 @@ static void AirImessage7Init(void) {
 
     notify_register_check(kNotifyState, &gStateToken);
     notify_register_dispatch(kNotifyState, &gStateWatch, dispatch_get_main_queue(), ^(int token) {
+        (void)token;
         BOOL enabled = IsBridgeEnabledNow();
         if (gIsMobileSMS && !enabled) {
             CancelTyping();
@@ -1848,7 +1996,8 @@ static void AirImessage7Init(void) {
         }
         if (!gIsMobileSMS && enabled) {
             HookAllLoadedSessionSubclasses();
-            (void)FindActiveIMessageSession();
+            id sess = FindActiveIMessageSession();
+            TriggerDeepSeekInitialMessageIfNeeded(sess);
         }
     });
 
@@ -2146,10 +2295,18 @@ static void AirImessage7Init(void) {
             HookAllLoadedSessionSubclasses();
         }];
 
+        notify_register_dispatch(kNotifyDeepSeekInit, &gDeepSeekInitWatch, dispatch_get_main_queue(), ^(int token) {
+            (void)token;
+            if (IsBridgeEnabledNow()) {
+                TriggerDeepSeekInitialMessageIfNeeded(nil);
+            }
+        });
+
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             HookAllLoadedSessionSubclasses();
             if (IsBridgeEnabledNow()) {
-                (void)FindActiveIMessageSession();
+                id sess = FindActiveIMessageSession();
+                TriggerDeepSeekInitialMessageIfNeeded(sess);
             }
         });
 

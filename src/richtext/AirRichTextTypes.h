@@ -103,6 +103,37 @@ static inline bool air_is_protected_config_account(const char *identifier) {
            air_ascii_iequal(p, "config@airvoice7");
 }
 
+static inline bool air_is_deepseek_account(const char *identifier) {
+    if (!identifier || identifier[0] == '\0') return false;
+    const char *p = identifier;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (air_ascii_strncasecmp(p, "iMessage;-;", 11) == 0) p += 11;
+    if (air_ascii_strncasecmp(p, "mailto:", 7) == 0) p += 7;
+    return air_ascii_iequal(p, "deepseek@airimessage7");
+}
+
+static inline bool air_is_pure_json_object_text(const char *text, size_t len) {
+    if (!text || len < 2) return false;
+    size_t start = 0;
+    while (start < len && isspace((unsigned char)text[start])) start++;
+    size_t end = len;
+    while (end > start && isspace((unsigned char)text[end - 1])) end--;
+    if (end - start < 2) return false;
+    return text[start] == '{' && text[end - 1] == '}';
+}
+
+static inline bool air_should_bypass_richtext_for_conversation(const char *identifier,
+                                                               const char *text,
+                                                               size_t text_len) {
+    if (air_is_protected_config_account(identifier)) {
+        return true;
+    }
+    if (air_is_deepseek_account(identifier) && air_is_pure_json_object_text(text, text_len)) {
+        return true;
+    }
+    return false;
+}
+
 #ifdef __cplusplus
 }
 #endif
@@ -117,6 +148,8 @@ extern NSString *const kAirRichTextAvailableWidthAttributeName;
 extern NSString *const kAirRichTextRenderVersionAttributeName;
 
 extern BOOL AirRichTextIsProtectedConfigAccount(NSString *identifier);
+extern BOOL AirRichTextIsDeepSeekAccount(NSString *identifier);
+extern BOOL AirRichTextTextIsPureJSONObject(NSString *text);
 extern BOOL AirRichTextIsEnabled(void);
 extern BOOL AirRichTextDiagnosticsEnabled(void);
 extern void AirRichTextSetDiagnosticsEnabled(BOOL enabled);

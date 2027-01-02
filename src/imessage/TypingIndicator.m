@@ -1,11 +1,14 @@
 #import "Hooks.h"
 #import <QuartzCore/QuartzCore.h>
+#include <math.h>
 #include "typing_core.h"
+#include "message_core.h"
 
 // ChatKit is loaded dynamically by MobileSMS. No sender state is sent over IMCore.
 @interface NSObject (AirChatKit)
 - (id)conversation;
 - (id)chat;
+- (id)chatIdentifier;
 - (id)entryView;
 - (id)collectionViewController;
 - (id)collectionView;
@@ -35,14 +38,112 @@
 
 // All lifecycle mutations run on the main queue. A delayed callback owns only its ticket.
 static __weak UIViewController *screen;
+static __weak UICollectionView *expandedTranscript;
 static id owner;
 static id ownerChat, ownedMessage;
 static CALayer *indicator;
 static NSMutableSet *guids;
 static TypingState state;
 static CFTimeInterval began;
+static CGFloat appliedExtraBottom = 0.0;
+static CGFloat expectedExpandedInsetBottom = 0.0;
+static CGFloat expectedExpandedIndicatorBottom = 0.0;
 static void Finish(NSString *reason);
 static void ReleaseMessage(void);
+static UICollectionView *Transcript(void);
+
+static void ExpandTranscriptForLayerHeight(CGFloat layerHeight) {
+    if (appliedExtraBottom > 0.0) return;
+    UICollectionView *cv = Transcript();
+    if (!cv) return;
+    CGFloat extraBottom = layerHeight + 16.0;
+    UIEdgeInsets contentInset = cv.contentInset;
+    UIEdgeInsets indicatorInset = cv.scrollIndicatorInsets;
+    CGPoint offset = cv.contentOffset;
+    TypingScrollState next = typing_scroll_expand(cv.contentSize.height,
+                                                  cv.bounds.size.height,
+                                                  contentInset.top,
+                                                  contentInset.bottom,
+                                                  offset.y,
+                                                  extraBottom,
+                                                  appliedExtraBottom);
+    if (next.appliedExtra <= 0.0) return;
+    appliedExtraBottom = (CGFloat)next.appliedExtra;
+    expandedTranscript = cv;
+
+    UIEdgeInsets newContentInset = contentInset;
+    newContentInset.bottom = (CGFloat)next.insetBottom;
+    UIEdgeInsets newIndicatorInset = indicatorInset;
+    newIndicatorInset.bottom = indicatorInset.bottom + appliedExtraBottom;
+    expectedExpandedInsetBottom = newContentInset.bottom;
+    expectedExpandedIndicatorBottom = newIndicatorInset.bottom;
+    CGPoint newOffset = CGPointMake(offset.x, (CGFloat)next.contentOffsetY);
+
+    [UIView animateWithDuration:0.25
+                          delay:0.0
+                        options:(UIViewAnimationOptionBeginFromCurrentState |
+                                 UIViewAnimationOptionAllowUserInteraction)
+                     animations:^{
+        cv.contentInset = newContentInset;
+        cv.scrollIndicatorInsets = newIndicatorInset;
+        cv.contentOffset = newOffset;
+    } completion:nil];
+}
+
+static void RestoreTranscriptInset(BOOL animated) {
+    if (appliedExtraBottom <= 0.0) {
+        expandedTranscript = nil;
+        expectedExpandedInsetBottom = 0.0;
+        expectedExpandedIndicatorBottom = 0.0;
+        return;
+    }
+    CGFloat extra = appliedExtraBottom;
+    CGFloat expectedContentBottom = expectedExpandedInsetBottom;
+    CGFloat expectedIndBottom = expectedExpandedIndicatorBottom;
+    appliedExtraBottom = 0.0;
+    expectedExpandedInsetBottom = 0.0;
+    expectedExpandedIndicatorBottom = 0.0;
+    UICollectionView *cv = expandedTranscript ?: Transcript();
+    expandedTranscript = nil;
+    if (!cv) return;
+
+    UIEdgeInsets contentInset = cv.contentInset;
+    UIEdgeInsets indicatorInset = cv.scrollIndicatorInsets;
+    CGPoint offset = cv.contentOffset;
+    BOOL contentInsetUnchanged = (fabs((double)(contentInset.bottom - expectedContentBottom)) <= 1.5);
+    BOOL indicatorInsetUnchanged = (fabs((double)(indicatorInset.bottom - expectedIndBottom)) <= 1.5);
+    CGFloat effectiveExtra = contentInsetUnchanged ? extra : 0.0;
+
+    TypingScrollState restored = typing_scroll_restore(cv.contentSize.height,
+                                                       cv.bounds.size.height,
+                                                       contentInset.top,
+                                                       contentInset.bottom,
+                                                       offset.y,
+                                                       effectiveExtra);
+    UIEdgeInsets newContentInset = contentInset;
+    newContentInset.bottom = (CGFloat)restored.insetBottom;
+    UIEdgeInsets newIndicatorInset = indicatorInset;
+    if (indicatorInsetUnchanged) {
+        newIndicatorInset.bottom = (indicatorInset.bottom > extra) ? (indicatorInset.bottom - extra) : 0.0;
+    }
+    CGPoint newOffset = CGPointMake(offset.x, (CGFloat)restored.contentOffsetY);
+
+    void (^applyBlock)(void) = ^{
+        cv.contentInset = newContentInset;
+        cv.scrollIndicatorInsets = newIndicatorInset;
+        cv.contentOffset = newOffset;
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.25
+                              delay:0.0
+                            options:(UIViewAnimationOptionBeginFromCurrentState |
+                                     UIViewAnimationOptionAllowUserInteraction)
+                         animations:applyBlock
+                         completion:nil];
+    } else {
+        applyBlock();
+    }
+}
 
 static id Current(void) {
     if (!screen.isViewLoaded || !screen.view.window || ![screen respondsToSelector:@selector(conversation)]) return nil;
@@ -96,9 +197,19 @@ static void ReleaseMessage(void) {
 }
 
 static void Finish(NSString *reason) {
-    if (state.phase == TypingIdle) return;
+    if (state.phase == TypingIdle) {
+        RestoreTranscriptInset(NO);
+        return;
+    }
     TypingPhase phase = state.phase;
     state.phase = TypingIdle;
+    BOOL syncNoAnim = ([reason isEqualToString:@"chat changed"] ||
+                       [reason isEqualToString:@"transcript hidden"] ||
+                       [reason isEqualToString:@"new chat send"] ||
+                       [reason isEqualToString:@"peer content"] ||
+                       !screen.isViewLoaded ||
+                       !screen.view.window);
+    RestoreTranscriptInset(!syncNoAnim);
     ReleaseMessage();
     if ([indicator respondsToSelector:@selector(stopAnimation)]) [indicator stopAnimation];
     [indicator removeFromSuperlayer];
@@ -128,16 +239,28 @@ static BOOL HasVisibleCell(void) {
 
 static void PositionLayer(void) {
     UIView *view = screen.view;
+    if (!view) return;
     UIView *entry = [screen respondsToSelector:@selector(entryView)] ? [screen entryView] : nil;
     CGFloat bottom = CGRectGetMaxY(view.bounds) - 48;
     if ([entry isKindOfClass:UIView.class] && entry.window && !entry.hidden)
         bottom = CGRectGetMinY([entry convertRect:entry.bounds toView:view]);
     CGSize size = indicator.bounds.size;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
     if (bottom < size.height + 8 || bottom > CGRectGetMaxY(view.bounds))
         bottom = CGRectGetMaxY(view.bounds) - 48;
-    indicator.position = CGPointMake(12 + size.width / 2, bottom - 8 - size.height / 2);
+
+    CGFloat centerY = bottom - 8 - size.height / 2;
+    UICollectionView *cv = Transcript();
+    if (cv && cv.window && cv.contentSize.height > 0) {
+        CGPoint contentEnd = [cv convertPoint:CGPointMake(0, cv.contentSize.height) toView:view];
+        CGFloat belowLastY = contentEnd.y + 8 + size.height / 2;
+        CGFloat minVisibleY = CGRectGetMinY([cv convertRect:cv.bounds toView:view]) + cv.contentInset.top + 8 + size.height / 2;
+        if (belowLastY >= minVisibleY && belowLastY < centerY) {
+            centerY = belowLastY;
+        }
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    indicator.position = CGPointMake(12 + size.width / 2, centerY);
     [CATransaction commit];
 }
 
@@ -153,9 +276,13 @@ static BOOL DisplayNativeLayer(void) {
     indicator = layer;
     PositionLayer();
     [screen.view.layer addSublayer:layer];
+    BOOL attached = (layer.superlayer == screen.view.layer && !layer.hidden);
+    if (attached) {
+        ExpandTranscriptForLayerHeight(size.height);
+    }
     if ([layer respondsToSelector:@selector(startGrowAnimation)]) [layer startGrowAnimation];
     [layer startPulseAnimation];
-    return layer.superlayer == screen.view.layer && !layer.hidden;
+    return attached;
 }
 
 static BOOL HasOtherTyping(void) {
@@ -217,6 +344,7 @@ static void CheckDisplay(unsigned ticket) {
         if (!typing_move(&state, ticket, TypingLayer, TypingShrinking) &&
             !typing_move(&state, ticket, TypingCell, TypingShrinking)) return;
         if ([indicator respondsToSelector:@selector(startShrinkAnimation)]) [indicator startShrinkAnimation];
+        RestoreTranscriptInset(YES);
         ReleaseMessage();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             if (ticket == state.generation && state.phase == TypingShrinking) Finish(@"completed");
@@ -288,10 +416,26 @@ static void CheckScreenChange(void) {
     });
 }
 
+static void NotifyDeepSeekConversationIfNeeded(id conversation) {
+    if (!IsBridgeEnabledNow() || !conversation) return;
+    id chat = Chat(conversation);
+    NSString *ident = nil;
+    if (chat && [chat respondsToSelector:@selector(chatIdentifier)]) {
+        id cid = [chat chatIdentifier];
+        if ([cid isKindOfClass:NSString.class] && [cid length] > 0) ident = cid;
+    }
+    if (!ident) ident = Guid(chat);
+    if (!ident.length) return;
+    if (imb_is_deepseek_account(ident.UTF8String, '-') && !imb_has_deepseek_init_sent(NULL)) {
+        notify_post(APP_NOTIFY_PREFIX ".deepseek.init");
+    }
+}
+
 static void Appeared(id self, SEL cmd, BOOL animated) {
     appeared(self,cmd,animated);
     screen = self;
     CheckScreenChange();
+    NotifyDeepSeekConversationIfNeeded(Current());
 }
 static void Gone(id self, SEL cmd, BOOL animated) {
     if (screen == self) { screen = nil; CheckScreenChange(); }
@@ -302,7 +446,11 @@ static void Layout(id self, SEL cmd) {
     if (screen == self && indicator) PositionLayer();
 }
 static void Changed(id self, SEL cmd, id next) {
+    if (state.phase != TypingIdle && next != nil && !SameChat(Chat(next), ownerChat)) {
+        Finish(@"chat changed");
+    }
     changed(self,cmd,next);
+    NotifyDeepSeekConversationIfNeeded(next);
     if ([self isViewLoaded] && [self view].window) {
         screen = self;
         CheckScreenChange();

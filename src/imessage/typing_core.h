@@ -45,3 +45,104 @@ static inline TypingEvent typing_classify(bool sameChat, bool ownItem, bool same
 static inline bool typing_same_chat(bool identical, const char *a, const char *b) {
     return identical || (a && b && *a && strcmp(a, b) == 0);
 }
+
+typedef struct {
+    double insetBottom;
+    double contentOffsetY;
+    double appliedExtra;
+} TypingScrollState;
+
+static inline double typing_max_d(double a, double b) {
+    return a > b ? a : b;
+}
+
+static inline double typing_clamp_d(double v, double lo, double hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static inline bool typing_finite_d(double v) {
+    return (v == v) && ((v - v) == 0.0);
+}
+
+static inline double typing_scroll_bottom_y(double contentHeight,
+                                            double boundsHeight,
+                                            double insetTop,
+                                            double insetBottom) {
+    double minY = -insetTop;
+    double maxY = contentHeight + insetBottom - boundsHeight;
+    return maxY > minY ? maxY : minY;
+}
+
+static inline TypingScrollState typing_scroll_expand(double contentHeight,
+                                                     double boundsHeight,
+                                                     double insetTop,
+                                                     double insetBottom,
+                                                     double contentOffsetY,
+                                                     double extraHeight,
+                                                     double alreadyAppliedExtra) {
+    double safeContentH = (typing_finite_d(contentHeight) && contentHeight > 0.0) ? contentHeight : 0.0;
+    double safeBoundsH = (typing_finite_d(boundsHeight) && boundsHeight > 0.0) ? boundsHeight : 0.0;
+    double safeInsetTop = typing_finite_d(insetTop) ? insetTop : 0.0;
+    double safeInsetBottom = (typing_finite_d(insetBottom) && insetBottom > 0.0) ? insetBottom : 0.0;
+    double safeOffsetY = typing_finite_d(contentOffsetY) ? contentOffsetY : -safeInsetTop;
+    double safeAlready = (typing_finite_d(alreadyAppliedExtra) && alreadyAppliedExtra > 0.0) ? alreadyAppliedExtra : 0.0;
+    double safeExtra = (typing_finite_d(extraHeight) && extraHeight > 0.0) ? extraHeight : 0.0;
+
+    if (safeAlready > 0.0) {
+        double bottomY = typing_scroll_bottom_y(safeContentH, safeBoundsH, safeInsetTop, safeInsetBottom);
+        TypingScrollState st = {
+            safeInsetBottom,
+            bottomY,
+            safeAlready
+        };
+        return st;
+    }
+
+    if (safeExtra <= 0.0) {
+        double minY = -safeInsetTop;
+        double maxY = typing_scroll_bottom_y(safeContentH, safeBoundsH, safeInsetTop, safeInsetBottom);
+        TypingScrollState st = {
+            safeInsetBottom,
+            typing_clamp_d(safeOffsetY, minY, maxY),
+            0.0
+        };
+        return st;
+    }
+
+    double newInsetBottom = safeInsetBottom + safeExtra;
+    double targetBottomY = typing_scroll_bottom_y(safeContentH, safeBoundsH, safeInsetTop, newInsetBottom);
+    TypingScrollState st = {
+        newInsetBottom,
+        targetBottomY,
+        safeExtra
+    };
+    return st;
+}
+
+static inline TypingScrollState typing_scroll_restore(double contentHeight,
+                                                      double boundsHeight,
+                                                      double insetTop,
+                                                      double insetBottom,
+                                                      double contentOffsetY,
+                                                      double appliedExtra) {
+    double safeContentH = (typing_finite_d(contentHeight) && contentHeight > 0.0) ? contentHeight : 0.0;
+    double safeBoundsH = (typing_finite_d(boundsHeight) && boundsHeight > 0.0) ? boundsHeight : 0.0;
+    double safeInsetTop = typing_finite_d(insetTop) ? insetTop : 0.0;
+    double safeInsetBottom = (typing_finite_d(insetBottom) && insetBottom > 0.0) ? insetBottom : 0.0;
+    double safeOffsetY = typing_finite_d(contentOffsetY) ? contentOffsetY : -safeInsetTop;
+    double safeApplied = (typing_finite_d(appliedExtra) && appliedExtra > 0.0) ? appliedExtra : 0.0;
+
+    double restoredInsetBottom = typing_max_d(0.0, safeInsetBottom - safeApplied);
+    double minY = -safeInsetTop;
+    double maxY = typing_scroll_bottom_y(safeContentH, safeBoundsH, safeInsetTop, restoredInsetBottom);
+    double restoredOffsetY = typing_clamp_d(safeOffsetY, minY, maxY);
+    TypingScrollState st = {
+        restoredInsetBottom,
+        restoredOffsetY,
+        0.0
+    };
+    return st;
+}
+
