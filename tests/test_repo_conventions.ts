@@ -354,7 +354,14 @@ function assertProtocolAlignment(): void {
   assert.ok(textKitHooks.includes('CKTextBalloonView'));
   assert.ok(textKitHooks.includes('CKBalloonTextView'));
   assert.ok(textKitHooks.includes('CKTextMessagePart'));
+  assert.ok(textKitHooks.includes('air_richtext_adjust_top_alignment_inset'));
+  assert.ok(textKitHooks.includes('AirClearBalloonLayoutManagerState'));
   assert.ok(richRenderer.includes('AirRichTextIsProtectedConfigAccount'));
+  const mathDrawing = readText('src/richtext/AirMathDrawing.m');
+  assert.ok(mathDrawing.includes('air_math_drawing_should_allow_layout_manager'));
+  assert.ok(mathDrawing.includes('air_math_drawing_should_render_glyph'));
+  assert.ok(mathDrawing.includes('air_math_resolve_glyph_baseline_y'));
+  assert.ok(mathDrawing.includes('AirMathDrawingClearLayoutManagerState'));
   assert.match(mathAttach, /-\s*\(\s*UIImage\s*\*\s*\)\s*imageForBounds:[\s\S]*?return\s+nil\s*;/);
 
   const requiredRichTextFiles = [

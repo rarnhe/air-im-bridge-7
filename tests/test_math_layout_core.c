@@ -262,12 +262,62 @@ static void test_layout_and_cache_stress(void) {
     printf("[PERF] test_math_layout_core stress (20000 complexity+hash+fit cycles): %.2f ms\n", elapsed);
 }
 
+static void test_vector_drawing_gates_and_top_inset_clamp(void) {
+    /* Bug 1.1: LayoutManager gate must allow UNSET (e.g. shared NSStringDrawing / cleared on reuse) & ENABLED, reject only DISABLED */
+    assert(air_math_drawing_should_allow_layout_manager(true, true, AIR_LM_DRAW_STATE_UNSET) == true);
+    assert(air_math_drawing_should_allow_layout_manager(true, true, AIR_LM_DRAW_STATE_ENABLED) == true);
+    assert(air_math_drawing_should_allow_layout_manager(true, true, AIR_LM_DRAW_STATE_DISABLED) == false);
+    assert(air_math_drawing_should_allow_layout_manager(false, true, AIR_LM_DRAW_STATE_ENABLED) == false);
+    assert(air_math_drawing_should_allow_layout_manager(false, true, AIR_LM_DRAW_STATE_UNSET) == false);
+    assert(air_math_drawing_should_allow_layout_manager(true, false, AIR_LM_DRAW_STATE_ENABLED) == false);
+    assert(air_math_drawing_should_allow_layout_manager(true, false, AIR_LM_DRAW_STATE_UNSET) == false);
+
+    /* Bug 1.2: Never skip AirMathAttachment glyph drawing just because TextKit marked notShown=true */
+    assert(air_math_drawing_should_render_glyph(5, 20, 0, 10, true, false) == true);
+    assert(air_math_drawing_should_render_glyph(5, 20, 0, 10, true, true) == true);
+    assert(air_math_drawing_should_render_glyph(0, 1, 0, 1, true, true) == true);
+    assert(air_math_drawing_should_render_glyph(9, 10, 5, 5, true, true) == true);
+    assert(air_math_drawing_should_render_glyph(10, 10, 5, 5, true, false) == false); /* glyph_idx >= total_glyphs */
+    assert(air_math_drawing_should_render_glyph(4, 20, 5, 5, true, false) == false);  /* before range */
+    assert(air_math_drawing_should_render_glyph(10, 20, 5, 5, true, false) == false); /* past range end */
+    assert(air_math_drawing_should_render_glyph(5, 20, 0, 0, true, false) == false);  /* empty range */
+    assert(air_math_drawing_should_render_glyph(5, 20, 0, 10, false, false) == false); /* missing display */
+
+    /* Bug 1.3: Baseline Y resolution falls back to mathAscent when glyphLoc.y <= 0.01 */
+    assert(near_eq(air_math_resolve_glyph_baseline_y(18.5, 14.0), 18.5, 1e-9));
+    assert(near_eq(air_math_resolve_glyph_baseline_y(0.02, 14.0), 0.02, 1e-9));
+    assert(near_eq(air_math_resolve_glyph_baseline_y(0.0, 14.0), 14.0, 1e-9));
+    assert(near_eq(air_math_resolve_glyph_baseline_y(0.01, 14.0), 14.0, 1e-9));
+    assert(near_eq(air_math_resolve_glyph_baseline_y(-2.0, 14.0), 14.0, 1e-9));
+    assert(near_eq(air_math_resolve_glyph_baseline_y(NAN, 14.0), 14.0, 1e-9));
+    assert(near_eq(air_math_resolve_glyph_baseline_y(INFINITY, 14.0), 14.0, 1e-9));
+    assert(near_eq(air_math_resolve_glyph_baseline_y(0.0, 0.0), 0.0, 1e-9));
+    assert(near_eq(air_math_resolve_glyph_baseline_y(NAN, -1.0), 0.0, 1e-9));
+
+    /* Bug 2: First-line heading / math attachment top alignment inset clamping */
+    assert(air_richtext_should_clamp_top_alignment_inset(false, 20.0, 16.0, true) == false);
+    assert(air_richtext_should_clamp_top_alignment_inset(true, 16.0, 16.0, false) == false);
+    assert(air_richtext_should_clamp_top_alignment_inset(true, 16.5, 16.0, false) == false);
+    assert(air_richtext_should_clamp_top_alignment_inset(true, 20.0, 16.0, false) == true); /* H1 (16*1.25=20) */
+    assert(air_richtext_should_clamp_top_alignment_inset(true, 16.0, 16.0, true) == true);  /* math on first line */
+    assert(air_richtext_should_clamp_top_alignment_inset(true, NAN, 16.0, false) == false);
+
+    assert(near_eq(air_richtext_adjust_top_alignment_inset(4.5, true, 20.0, 16.0, false), 0.0, 1e-9));
+    assert(near_eq(air_richtext_adjust_top_alignment_inset(4.5, true, 16.0, 16.0, true), 0.0, 1e-9));
+    assert(near_eq(air_richtext_adjust_top_alignment_inset(4.5, true, 16.0, 16.0, false), 4.5, 1e-9));
+    assert(near_eq(air_richtext_adjust_top_alignment_inset(4.5, false, 20.0, 16.0, true), 4.5, 1e-9));
+    assert(near_eq(air_richtext_adjust_top_alignment_inset(0.0, true, 20.0, 16.0, false), 0.0, 1e-9));
+    assert(near_eq(air_richtext_adjust_top_alignment_inset(-2.0, true, 20.0, 16.0, false), -2.0, 1e-9));
+    assert(near_eq(air_richtext_adjust_top_alignment_inset(NAN, true, 20.0, 16.0, false), 0.0, 1e-9));
+}
+
 int main(void) {
     test_metrics_and_proportional_scaling();
     test_utf8_utf16_emoji_attachment_mapping();
     test_complexity_and_quota_guards();
     test_cache_key_isolation_and_config_accounts();
+    test_vector_drawing_gates_and_top_inset_clamp();
     test_layout_and_cache_stress();
-    printf("[PASS] test_math_layout_core: all layout, UTF-8/16, complexity, isolation, and stress assertions passed.\n");
+    printf("[PASS] test_math_layout_core: all layout, UTF-8/16, complexity, isolation, drawing-gate, top-inset, and stress assertions passed.\n");
     return 0;
 }

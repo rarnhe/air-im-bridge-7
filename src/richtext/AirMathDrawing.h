@@ -23,10 +23,13 @@ void AirMathDrawingInstallHooks(void);
 void AirMathDrawingEnsureHookForLayoutManager(NSLayoutManager *layoutManager);
 
 /*
- * Marks an NSLayoutManager as belonging to a message balloon (CKBalloonTextView).
- * Unmarked layout managers (e.g. entry composer, search bar) bypass math drawing.
+ * Marks an NSLayoutManager as explicitly enabled or disabled (e.g. protected config
+ * conversations). Unset layout managers are allowed by default inside MobileSMS so
+ * shared/lazy TextKit layout managers still render AirMathAttachment vector glyphs;
+ * layout managers without AirMathAttachment exit in O(1).
  */
 void AirMathDrawingMarkLayoutManagerEnabled(NSLayoutManager *layoutManager, BOOL enabled);
+void AirMathDrawingClearLayoutManagerState(NSLayoutManager *layoutManager);
 BOOL AirMathDrawingIsLayoutManagerEnabled(NSLayoutManager *layoutManager);
 
 AirMathDrawingStats AirMathDrawingGetStats(void);

@@ -130,6 +130,37 @@ bool air_richtext_build_cache_key(const AirCacheKeyParams *params,
 
 size_t air_richtext_estimate_cost(size_t utf16_len, size_t attachment_count);
 
+/* 6. Vector math drawing gate, baseline fallback, and first-line top-inset clamp */
+typedef enum {
+    AIR_LM_DRAW_STATE_UNSET = 0,
+    AIR_LM_DRAW_STATE_ENABLED = 1,
+    AIR_LM_DRAW_STATE_DISABLED = 2
+} AirLayoutManagerDrawState;
+
+bool air_math_drawing_should_allow_layout_manager(bool is_mobile_sms,
+                                                  bool richtext_enabled,
+                                                  AirLayoutManagerDrawState lm_state);
+
+bool air_math_drawing_should_render_glyph(size_t glyph_idx,
+                                          size_t total_glyphs,
+                                          size_t range_loc,
+                                          size_t range_len,
+                                          bool has_display,
+                                          bool not_shown_attr);
+
+double air_math_resolve_glyph_baseline_y(double glyph_loc_y, double math_ascent);
+
+bool air_richtext_should_clamp_top_alignment_inset(bool is_rendered_richtext,
+                                                   double first_line_max_font_size,
+                                                   double base_font_size,
+                                                   bool first_line_has_math_attachment);
+
+double air_richtext_adjust_top_alignment_inset(double orig_top_inset,
+                                               bool is_rendered_richtext,
+                                               double first_line_max_font_size,
+                                               double base_font_size,
+                                               bool first_line_has_math_attachment);
+
 #ifdef __cplusplus
 }
 #endif

@@ -699,7 +699,7 @@ static void AirAppendInlineTextSegment(NSMutableAttributedString *outAttr,
 
         switch (blk->type) {
             case AIR_MD_BLOCK_HEADING: {
-                static const CGFloat kHeadingScales[6] = { 1.30, 1.22, 1.14, 1.08, 1.04, 1.00 };
+                static const CGFloat kHeadingScales[6] = { 1.25, 1.22, 1.14, 1.08, 1.04, 1.00 };
                 int lvl = (blk->level >= 1 && blk->level <= 6) ? blk->level : 1;
                 CGFloat hSize = round(baseFont.pointSize * kHeadingScales[lvl - 1]);
                 UIFont *hFont = AirDeriveFontWithTraits(baseFont, UIFontDescriptorTraitBold, hSize);

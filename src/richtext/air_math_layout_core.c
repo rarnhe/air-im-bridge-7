@@ -609,3 +609,76 @@ size_t air_richtext_estimate_cost(size_t utf16_len, size_t attachment_count) {
     size_t attach_cost = attachment_count * 2048U;
     return base + text_cost + attach_cost;
 }
+
+bool air_math_drawing_should_allow_layout_manager(bool is_mobile_sms,
+                                                  bool richtext_enabled,
+                                                  AirLayoutManagerDrawState lm_state) {
+    if (!is_mobile_sms || !richtext_enabled) {
+        return false;
+    }
+    return lm_state != AIR_LM_DRAW_STATE_DISABLED;
+}
+
+bool air_math_drawing_should_render_glyph(size_t glyph_idx,
+                                          size_t total_glyphs,
+                                          size_t range_loc,
+                                          size_t range_len,
+                                          bool has_display,
+                                          bool not_shown_attr) {
+    /* Never skip AirMathAttachment due to TextKit's notShown flag on imageForBounds:==nil */
+    (void)not_shown_attr;
+    if (!has_display || range_len == 0 || glyph_idx >= total_glyphs) {
+        return false;
+    }
+    if (glyph_idx < range_loc) {
+        return false;
+    }
+    return (glyph_idx - range_loc) < range_len;
+}
+
+double air_math_resolve_glyph_baseline_y(double glyph_loc_y, double math_ascent) {
+    if (air_is_finite_double(glyph_loc_y) && glyph_loc_y > 0.01) {
+        return glyph_loc_y;
+    }
+    if (air_is_finite_double(math_ascent) && math_ascent > 0.0) {
+        return math_ascent;
+    }
+    return air_is_finite_double(glyph_loc_y) ? glyph_loc_y : 0.0;
+}
+
+bool air_richtext_should_clamp_top_alignment_inset(bool is_rendered_richtext,
+                                                   double first_line_max_font_size,
+                                                   double base_font_size,
+                                                   bool first_line_has_math_attachment) {
+    if (!is_rendered_richtext) {
+        return false;
+    }
+    if (first_line_has_math_attachment) {
+        return true;
+    }
+    if (air_is_finite_double(first_line_max_font_size) &&
+        air_is_finite_double(base_font_size) &&
+        base_font_size > 0.0 &&
+        first_line_max_font_size > base_font_size + 0.5) {
+        return true;
+    }
+    return false;
+}
+
+double air_richtext_adjust_top_alignment_inset(double orig_top_inset,
+                                               bool is_rendered_richtext,
+                                               double first_line_max_font_size,
+                                               double base_font_size,
+                                               bool first_line_has_math_attachment) {
+    if (!air_is_finite_double(orig_top_inset)) {
+        return 0.0;
+    }
+    if (orig_top_inset > 0.0 &&
+        air_richtext_should_clamp_top_alignment_inset(is_rendered_richtext,
+                                                      first_line_max_font_size,
+                                                      base_font_size,
+                                                      first_line_has_math_attachment)) {
+        return 0.0;
+    }
+    return orig_top_inset;
+}

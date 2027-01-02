@@ -1,5 +1,6 @@
 #import "AirMathDrawing.h"
 #import "AirMathAttachment.h"
+#include "air_math_layout_core.h"
 #import "../../vendor/iosMath/render/MTMathListDisplay.h"
 
 #import <objc/runtime.h>
@@ -31,6 +32,26 @@ static AirMathDrawingStats gDrawingStats = {0, 0, 0, 0};
 static const void *kAirLayoutManagerEnabledKey = &kAirLayoutManagerEnabledKey;
 static pthread_key_t gActiveDrawStackKey;
 static pthread_once_t gActiveDrawStackKeyOnce = PTHREAD_ONCE_INIT;
+
+static AirLayoutManagerDrawState AirGetLayoutManagerDrawState(NSLayoutManager *layoutManager) {
+    if (![layoutManager isKindOfClass:[NSLayoutManager class]]) {
+        return AIR_LM_DRAW_STATE_DISABLED;
+    }
+    id val = objc_getAssociatedObject(layoutManager, kAirLayoutManagerEnabledKey);
+    if (val == nil) {
+        return AIR_LM_DRAW_STATE_UNSET;
+    }
+    return [val boolValue] ? AIR_LM_DRAW_STATE_ENABLED : AIR_LM_DRAW_STATE_DISABLED;
+}
+
+static const char *AirLayoutManagerDrawStateName(AirLayoutManagerDrawState state) {
+    switch (state) {
+        case AIR_LM_DRAW_STATE_ENABLED: return "enabled";
+        case AIR_LM_DRAW_STATE_DISABLED: return "disabled";
+        case AIR_LM_DRAW_STATE_UNSET:
+        default: return "unset";
+    }
+}
 
 static void AirDestroyActiveDrawStack(void *ptr) {
     if (ptr) {
@@ -110,7 +131,8 @@ static BOOL AirValidateDrawGlyphsMethodABI(Class cls, SEL sel) {
 
 static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
                                                 NSRange glyphsToShow,
-                                                CGPoint origin) {
+                                                CGPoint origin,
+                                                AirLayoutManagerDrawState lmState) {
     if (!lm || glyphsToShow.location == NSNotFound || glyphsToShow.length == 0) {
         return;
     }
@@ -167,13 +189,18 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             if (!ctx) {
                 pthread_mutex_lock(&gDrawingMutex);
                 gDrawingStats.skippedNilContext++;
+                NSUInteger nilCount = gDrawingStats.skippedNilContext;
                 pthread_mutex_unlock(&gDrawingMutex);
-                AirRichTextDiagLog(AIR_LOG_TAG_MATH_DRAW,
-                                   @"skip draw: nil CGContext glyphRange=(%lu,%lu) origin=(%.2f,%.2f)",
-                                   (unsigned long)clampedGlyphs.location,
-                                   (unsigned long)clampedGlyphs.length,
-                                   (double)origin.x,
-                                   (double)origin.y);
+                if (nilCount <= 12 || (nilCount % 50) == 0) {
+                    AirRichTextDiagLog(AIR_LOG_TAG_MATH_DRAW,
+                                       @"skip draw: nil CGContext lm=%@ state=%s glyphRange=(%lu,%lu) origin=(%.2f,%.2f)",
+                                       NSStringFromClass([lm class]),
+                                       AirLayoutManagerDrawStateName(lmState),
+                                       (unsigned long)clampedGlyphs.location,
+                                       (unsigned long)clampedGlyphs.length,
+                                       (double)origin.x,
+                                       (double)origin.y);
+                }
                 *stop = YES;
                 return;
             }
@@ -186,11 +213,16 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             if (!ctxValid) {
                 pthread_mutex_lock(&gDrawingMutex);
                 gDrawingStats.skippedNilContext++;
+                NSUInteger nilCount = gDrawingStats.skippedNilContext;
                 pthread_mutex_unlock(&gDrawingMutex);
-                AirRichTextDiagLog(AIR_LOG_TAG_MATH_DRAW,
-                                   @"skip draw: invalid CTM glyphRange=(%lu,%lu)",
-                                   (unsigned long)clampedGlyphs.location,
-                                   (unsigned long)clampedGlyphs.length);
+                if (nilCount <= 12 || (nilCount % 50) == 0) {
+                    AirRichTextDiagLog(AIR_LOG_TAG_MATH_DRAW,
+                                       @"skip draw: invalid CTM lm=%@ state=%s glyphRange=(%lu,%lu)",
+                                       NSStringFromClass([lm class]),
+                                       AirLayoutManagerDrawStateName(lmState),
+                                       (unsigned long)clampedGlyphs.location,
+                                       (unsigned long)clampedGlyphs.length);
+                }
                 *stop = YES;
                 return;
             }
@@ -215,18 +247,17 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             }
 
             NSUInteger glyphIdx = attGlyphRange.location;
-            if (glyphIdx >= totalGlyphs || !NSLocationInRange(glyphIdx, clampedGlyphs)) {
-                continue;
-            }
-            if ([lm notShownAttributeForGlyphAtIndex:glyphIdx]) {
+            BOOL notShown = (glyphIdx < totalGlyphs) ? [lm notShownAttributeForGlyphAtIndex:glyphIdx] : NO;
+            if (!air_math_drawing_should_render_glyph((size_t)glyphIdx,
+                                                      (size_t)totalGlyphs,
+                                                      (size_t)clampedGlyphs.location,
+                                                      (size_t)clampedGlyphs.length,
+                                                      display != nil,
+                                                      notShown ? true : false)) {
                 continue;
             }
 
             NSTextContainer *container = [lm textContainerForGlyphAtIndex:glyphIdx effectiveRange:NULL];
-            if (!container) {
-                continue;
-            }
-
             NSRange lineGlyphRange = NSMakeRange(NSNotFound, 0);
             CGRect lineFragRect = [lm lineFragmentRectForGlyphAtIndex:glyphIdx effectiveRange:&lineGlyphRange];
             CGPoint glyphLoc = [lm locationForGlyphAtIndex:glyphIdx];
@@ -240,10 +271,13 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
              * atPoint: origin already represents the container origin in the current
              * graphics context (including textContainerInset / scroll offsets).
              * glyphLoc is relative to lineFragRect.origin and sits on the shared
-             * baseline of the line (accounting for Emoji/CJK/taller attachments).
+             * baseline of the line; if iOS 7 TextKit reports glyphLoc.y <= 0.01 for
+             * a notShown/control attachment glyph, fall back to attachment.mathAscent.
              */
+            CGFloat resolvedGlyphY = (CGFloat)air_math_resolve_glyph_baseline_y((double)glyphLoc.y,
+                                                                                (double)attachment.mathAscent);
             CGFloat baselineX = origin.x + lineFragRect.origin.x + glyphLoc.x;
-            CGFloat baselineY = origin.y + lineFragRect.origin.y + glyphLoc.y;
+            CGFloat baselineY = origin.y + lineFragRect.origin.y + resolvedGlyphY;
             if (!isfinite(baselineX) || !isfinite(baselineY)) {
                 continue;
             }
@@ -288,27 +322,30 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
             NSUInteger totalHits = gDrawingStats.mathAttachmentsDrawn;
             pthread_mutex_unlock(&gDrawingMutex);
 
-            if (AirRichTextDiagnosticsEnabled()) {
-                CGRect glyphBoundsRect = [lm boundingRectForGlyphRange:attGlyphRange inTextContainer:container];
+            if (AirRichTextDiagnosticsEnabled() && (totalHits <= 24 || (totalHits % 50) == 0)) {
+                CGRect glyphBoundsRect = container
+                    ? [lm boundingRectForGlyphRange:attGlyphRange inTextContainer:container]
+                    : CGRectZero;
                 AirRichTextDiagLog(AIR_LOG_TAG_MATH_DRAW,
-                                   @"draw hit=%lu glyphRange=(%lu,%lu) charRange=(%lu,%lu) lineFrag=(%.2f,%.2f,%.2f,%.2f) glyphLoc=(%.2f,%.2f) bounds=(%.2f,%.2f,%.2f,%.2f) origin=(%.2f,%.2f) baseline=(%.2f,%.2f) scale=%.3f ctm=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f] ctxValid=1",
+                                   @"draw hit=%lu lm=%@ state=%s notShown=%d subDisplays=%lu glyphRange=(%lu,%lu) lineFrag=(%.2f,%.2f,%.2f,%.2f) glyphLoc=(%.2f,%.2f->%.2f) bounds=(%.2f,%.2f,%.2f,%.2f) baseline=(%.2f,%.2f) scale=%.3f ctm=[%.2f,%.2f,%.2f,%.2f,%.1f,%.1f]",
                                    (unsigned long)totalHits,
+                                   NSStringFromClass([lm class]),
+                                   AirLayoutManagerDrawStateName(lmState),
+                                   notShown ? 1 : 0,
+                                   (unsigned long)display.subDisplays.count,
                                    (unsigned long)attGlyphRange.location,
                                    (unsigned long)attGlyphRange.length,
-                                   (unsigned long)singleCharRange.location,
-                                   (unsigned long)singleCharRange.length,
                                    (double)lineFragRect.origin.x,
                                    (double)lineFragRect.origin.y,
                                    (double)lineFragRect.size.width,
                                    (double)lineFragRect.size.height,
                                    (double)glyphLoc.x,
                                    (double)glyphLoc.y,
+                                   (double)resolvedGlyphY,
                                    (double)glyphBoundsRect.origin.x,
                                    (double)glyphBoundsRect.origin.y,
                                    (double)glyphBoundsRect.size.width,
                                    (double)glyphBoundsRect.size.height,
-                                   (double)origin.x,
-                                   (double)origin.y,
                                    (double)baselineX,
                                    (double)baselineY,
                                    (double)scale,
@@ -320,13 +357,20 @@ static void AirDrawMathAttachmentsInGlyphRange(NSLayoutManager *lm,
     }];
 
     if (drawnInCall > 0) {
-        AirRichTextDiagLog(AIR_LOG_TAG_MATH_DRAW,
-                           @"frame complete drawnInCall=%lu requestedGlyphs=(%lu,%lu) mappedChars=(%lu,%lu)",
-                           (unsigned long)drawnInCall,
-                           (unsigned long)clampedGlyphs.location,
-                           (unsigned long)clampedGlyphs.length,
-                           (unsigned long)clampedCharRange.location,
-                           (unsigned long)clampedCharRange.length);
+        pthread_mutex_lock(&gDrawingMutex);
+        NSUInteger calls = gDrawingStats.drawCalls;
+        pthread_mutex_unlock(&gDrawingMutex);
+        if (calls <= 16 || (calls % 50) == 0) {
+            AirRichTextDiagLog(AIR_LOG_TAG_MATH_DRAW,
+                               @"frame complete lm=%@ state=%s drawnInCall=%lu requestedGlyphs=(%lu,%lu) mappedChars=(%lu,%lu)",
+                               NSStringFromClass([lm class]),
+                               AirLayoutManagerDrawStateName(lmState),
+                               (unsigned long)drawnInCall,
+                               (unsigned long)clampedGlyphs.location,
+                               (unsigned long)clampedGlyphs.length,
+                               (unsigned long)clampedCharRange.location,
+                               (unsigned long)clampedCharRange.length);
+        }
     }
 }
 
@@ -346,9 +390,13 @@ static void AirHandleDrawGlyphsSlot(NSUInteger slotIndex,
         return;
     }
 
-    if (!AirIsMobileSMSProcess() || !AirRichTextIsEnabled() ||
-        ![self isKindOfClass:[NSLayoutManager class]] ||
-        !AirMathDrawingIsLayoutManagerEnabled((NSLayoutManager *)self)) {
+    AirLayoutManagerDrawState lmState = [self isKindOfClass:[NSLayoutManager class]]
+        ? AirGetLayoutManagerDrawState((NSLayoutManager *)self)
+        : AIR_LM_DRAW_STATE_DISABLED;
+
+    if (!air_math_drawing_should_allow_layout_manager(AirIsMobileSMSProcess() ? true : false,
+                                                      AirRichTextIsEnabled() ? true : false,
+                                                      lmState)) {
         origImp(self, _cmd, glyphsToShow, origin);
         return;
     }
@@ -366,7 +414,7 @@ static void AirHandleDrawGlyphsSlot(NSUInteger slotIndex,
 
     BOOL pushed = AirActiveDrawStackPush(stack, self);
     origImp(self, _cmd, glyphsToShow, origin);
-    AirDrawMathAttachmentsInGlyphRange((NSLayoutManager *)self, glyphsToShow, origin);
+    AirDrawMathAttachmentsInGlyphRange((NSLayoutManager *)self, glyphsToShow, origin, lmState);
     if (pushed) {
         AirActiveDrawStackPop(stack);
     }
@@ -556,19 +604,28 @@ void AirMathDrawingMarkLayoutManagerEnabled(NSLayoutManager *layoutManager, BOOL
     }
     objc_setAssociatedObject(layoutManager,
                              kAirLayoutManagerEnabledKey,
-                             enabled ? @YES : nil,
+                             enabled ? @YES : @NO,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (enabled) {
         AirMathDrawingEnsureHookForLayoutManager(layoutManager);
     }
 }
 
+void AirMathDrawingClearLayoutManagerState(NSLayoutManager *layoutManager) {
+    if (!AirIsMobileSMSProcess() || ![layoutManager isKindOfClass:[NSLayoutManager class]]) {
+        return;
+    }
+    objc_setAssociatedObject(layoutManager,
+                             kAirLayoutManagerEnabledKey,
+                             nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 BOOL AirMathDrawingIsLayoutManagerEnabled(NSLayoutManager *layoutManager) {
     if (![layoutManager isKindOfClass:[NSLayoutManager class]]) {
         return NO;
     }
-    id val = objc_getAssociatedObject(layoutManager, kAirLayoutManagerEnabledKey);
-    return [val boolValue];
+    return AirGetLayoutManagerDrawState(layoutManager) != AIR_LM_DRAW_STATE_DISABLED;
 }
 
 AirMathDrawingStats AirMathDrawingGetStats(void) {

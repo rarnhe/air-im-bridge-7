@@ -2,6 +2,7 @@
 #import "AirRichTextRenderer.h"
 #import "AirMathAttachment.h"
 #import "AirMathDrawing.h"
+#include "air_math_layout_core.h"
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
@@ -267,6 +268,14 @@ static void AirBindBalloonLayoutManager(id view, BOOL enabled) {
     if (![lm isKindOfClass:[NSLayoutManager class]]) return;
     AirMathDrawingEnsureHookForLayoutManager(lm);
     AirMathDrawingMarkLayoutManagerEnabled(lm, enabled);
+}
+
+static void AirClearBalloonLayoutManagerState(id view) {
+    UITextView *tv = AirBalloonTextViewForObject(view);
+    if (!tv || ![tv respondsToSelector:@selector(layoutManager)]) return;
+    NSLayoutManager *lm = tv.layoutManager;
+    if (![lm isKindOfClass:[NSLayoutManager class]]) return;
+    AirMathDrawingClearLayoutManagerState(lm);
 }
 
 static BOOL AirResolveBalloonMetadata(id view, NSString **outChatId, BOOL *outIsOutgoing) {
@@ -683,14 +692,92 @@ static void hook_CKTextBalloonView_prepareForDisplay(id self, SEL _cmd) {
     }
 }
 
+static void AirAdjustTopAlignmentInsetIfNeeded(id view,
+                                               NSAttributedString *attr,
+                                               UIEdgeInsets *insets) {
+    if (!insets || ![attr isKindOfClass:[NSAttributedString class]] || attr.length == 0) {
+        return;
+    }
+    if (AirAttrAtZero(attr, kAirRichTextRenderedAttributeName) == nil) {
+        return;
+    }
+    NSString *str = attr.string;
+    if (!str || str.length == 0) {
+        return;
+    }
+    NSRange nlRange = [str rangeOfString:@"\n"];
+    NSUInteger firstLineLen = (nlRange.location != NSNotFound) ? nlRange.location : attr.length;
+    if (firstLineLen == 0) {
+        return;
+    }
+    NSRange firstLineRange = NSMakeRange(0, firstLineLen);
+
+    double baseFontSize = 16.0;
+    id storedBaseFont = AirAttrAtZero(attr, @"AirImessage7RichTextBaseFont");
+    if ([storedBaseFont isKindOfClass:[UIFont class]] && [(UIFont *)storedBaseFont pointSize] > 0.0) {
+        baseFontSize = (double)[(UIFont *)storedBaseFont pointSize];
+    } else {
+        NSAttributedString *origAttr = AirOriginalAttributedTextForView(view, attr);
+        id origFont = AirAttrAtZero(origAttr, NSFontAttributeName);
+        if ([origFont isKindOfClass:[UIFont class]] && [(UIFont *)origFont pointSize] > 0.0) {
+            baseFontSize = (double)[(UIFont *)origFont pointSize];
+        }
+    }
+
+    __block double maxFirstLineFontSize = 0.0;
+    __block BOOL firstLineHasMath = NO;
+    [attr enumerateAttribute:NSFontAttributeName
+                     inRange:firstLineRange
+                     options:0
+                  usingBlock:^(id val, NSRange r, BOOL *stop) {
+        (void)r;
+        (void)stop;
+        if ([val isKindOfClass:[UIFont class]]) {
+            double sz = (double)[(UIFont *)val pointSize];
+            if (isfinite(sz) && sz > maxFirstLineFontSize) {
+                maxFirstLineFontSize = sz;
+            }
+        }
+    }];
+    [attr enumerateAttribute:NSAttachmentAttributeName
+                     inRange:firstLineRange
+                     options:0
+                  usingBlock:^(id val, NSRange r, BOOL *stop) {
+        (void)r;
+        if ([val isKindOfClass:[AirMathAttachment class]]) {
+            firstLineHasMath = YES;
+            *stop = YES;
+        }
+    }];
+
+    double origTop = (double)insets->top;
+    double adjustedTop = air_richtext_adjust_top_alignment_inset(origTop,
+                                                                 true,
+                                                                 maxFirstLineFontSize,
+                                                                 baseFontSize,
+                                                                 firstLineHasMath ? true : false);
+    if (fabs(adjustedTop - origTop) > 1e-4) {
+        insets->top = (CGFloat)adjustedTop;
+        AirRichTextDiagLog(AIR_LOG_TAG_BALLOON_MEASURE,
+                           @"%@ clamp topInset %.2f -> %.2f (firstFont=%.1f baseFont=%.1f firstMath=%d)",
+                           NSStringFromClass([view class]),
+                           origTop,
+                           adjustedTop,
+                           maxFirstLineFontSize,
+                           baseFontSize,
+                           firstLineHasMath ? 1 : 0);
+    }
+}
+
 static void hook_CKTextBalloonView_prepareForReuse(id self, SEL _cmd) {
     if (AirIsMobileSMSProcess() && (!gCKTextBalloonViewClass || [self isKindOfClass:gCKTextBalloonViewClass])) {
         gHookStats.prepareForReuseHits++;
         AirClearBalloonAssociatedState(self);
+        AirClearBalloonLayoutManagerState(self);
         UITextView *tv = AirBalloonTextViewForObject(self);
         if (tv && tv != self) {
             AirClearBalloonAssociatedState(tv);
-            AirBindBalloonLayoutManager(tv, NO);
+            AirClearBalloonLayoutManagerState(tv);
         }
     }
     if (orig_CKTextBalloonView_prepareForReuse) {
@@ -716,6 +803,8 @@ static CGSize hook_CKTextBalloonView_sizeThatFitsInsets(id self, SEL _cmd, CGSiz
     CGSize outSize = orig_CKTextBalloonView_sizeThatFitsInsets
         ? orig_CKTextBalloonView_sizeThatFitsInsets(self, _cmd, size, insets)
         : CGSizeZero;
+
+    AirAdjustTopAlignmentInsetIfNeeded(self, rendered ?: cur, insets);
 
     objc_setAssociatedObject(self, &kAirMeasuredTargetWidthKey, @(availW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(self, &kAirMeasuredSizeKey, [NSValue valueWithCGSize:outSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -790,6 +879,8 @@ static CGSize hook_CKBalloonTextView_sizeThatFitsInsetsSingle(id self,
     CGSize outSize = orig_CKBalloonTextView_sizeThatFitsInsetsSingle
         ? orig_CKBalloonTextView_sizeThatFitsInsetsSingle(self, _cmd, size, insets, isSingleLine)
         : CGSizeZero;
+
+    AirAdjustTopAlignmentInsetIfNeeded(self, rendered ?: cur, insets);
 
     objc_setAssociatedObject(self, &kAirMeasuredTargetWidthKey, @(availW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     AirRichTextDiagLog(AIR_LOG_TAG_BALLOON_MEASURE,
