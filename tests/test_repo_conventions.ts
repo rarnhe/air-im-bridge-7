@@ -1,3 +1,6 @@
+import {manifest, syncManifest} from '../scripts/manifest.ts';
+import { createRequire } from "node:module";
+createRequire(import.meta.url)("./test_config.mjs");
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -212,9 +215,7 @@ function assertFlatSrcHierarchy(): void {
 function assertNoLegacyRefInclusion(): void {
   const forbiddenToken = 'src' + '_ref';
   const checkDirs = [
-    path.join(SRC_DIR, 'bulletin'),
     path.join(SRC_DIR, 'imessage'),
-    path.join(SRC_DIR, 'springboard'),
     path.join(SRC_DIR, 'daemon'),
     path.join(REPO_ROOT, 'tests'),
     path.join(REPO_ROOT, 'scripts'),
@@ -259,47 +260,41 @@ function assertZeroPythonTooling(): void {
 }
 
 function assertPlistsValid(): void {
-  const msgPlist = readPlist('src/imessage/IMBridgeIM.plist');
-  const flt = asDict(msgPlist.Filter, 'IMBridgeIM.plist Filter');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('MobileSMS'), 'IMBridgeIM.plist must filter MobileSMS');
-  assert.ok(Array.isArray(flt.Executables) && flt.Executables.includes('imagent'), 'IMBridgeIM.plist must filter imagent');
-  assert.ok(Array.isArray(flt.Bundles) && flt.Bundles.includes('com.apple.MobileSMS'), 'IMBridgeIM.plist must filter com.apple.MobileSMS');
+  syncManifest(true);
+  const msgPlist = readPlist('src/imessage/' + manifest.tweakName + '.plist');
+  const flt = asDict(msgPlist.Filter, 'Tweak plist Filter');
+  assert.equal(flt.Mode, 'Any');
+  assert.deepEqual(flt.Executables, ['MobileSMS','SpringBoard','imagent']);
+  assert.deepEqual(flt.Bundles, ['com.apple.MobileSMS','com.apple.springboard']);
 
-  const tweakPlist = readPlist('src/springboard/IMBridgeSpringBoard.plist');
-  const tweakFilter = asDict(tweakPlist.Filter, 'IMBridgeSpringBoard.plist Filter');
-  assert.ok(Array.isArray(tweakFilter.Bundles) && tweakFilter.Bundles.includes('com.apple.springboard'));
 
-  const bbPlist = readPlist('src/bulletin/Info.plist');
-  assert.equal(bbPlist.CFBundleIdentifier, 'com.local.imbridge.bulletin');
-  assert.equal(bbPlist.NSPrincipalClass, 'IMBridgeBulletinDataProvider');
-  assert.equal(bbPlist.CFBundleExecutable, 'IMBridgeBulletin');
-
-  const appPlist = readPlist('src/Resources/Info.plist');
-  assert.equal(appPlist.CFBundleIdentifier, 'com.local.imbridge');
-  assert.equal(appPlist.CFBundleDisplayName, 'IM Bridge');
-  assert.equal(appPlist.CFBundleExecutable, 'IMBridge');
-  assert.equal(appPlist.MinimumOSVersion, '7.0');
+  const appPlist = readPlist('Resources/Info.plist');
+  assert.equal(manifest.name, appPlist.CFBundleExecutable);
+  assert.equal(manifest.displayName, appPlist.CFBundleDisplayName);
+  assert.equal(manifest.bundleId, appPlist.CFBundleIdentifier);
+  assert.equal(manifest.minIosVersion, appPlist.MinimumOSVersion);
+  assert.ok(!fs.existsSync(path.join(SRC_DIR, "Resources")));
   assert.equal(appPlist.UIApplicationExitsOnSuspend, true);
 
-  const daemonPlist = readPlist('src/com.local.imbridged.plist');
-  assert.equal(daemonPlist.Label, 'com.local.imbridged');
-  assert.deepEqual(daemonPlist.ProgramArguments, ['/usr/local/bin/imbridged']);
+  const daemonPlist = readPlist('src/' + manifest.daemonLabel + '.plist');
+  assert.equal(manifest.daemonLabel, daemonPlist.Label);
+  assert.deepEqual(daemonPlist.ProgramArguments, ["/usr/local/bin/" + manifest.daemonName]);
   assert.equal(daemonPlist.RunAtLoad, true);
   assert.equal(daemonPlist.KeepAlive, true);
 }
 
 function assertAppIconsValid(): void {
   const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  const resDir = path.join(SRC_DIR, 'Resources');
+  const resDir = path.join(REPO_ROOT, 'Resources');
 
   for (const [iconName, expectedDim] of Object.entries(EXPECTED_ICONS)) {
     const iconPath = path.join(resDir, iconName);
-    assert.ok(fs.existsSync(iconPath) && fs.statSync(iconPath).isFile(), `Missing icon: src/Resources/${iconName}`);
+    assert.ok(fs.existsSync(iconPath) && fs.statSync(iconPath).isFile(), `Missing icon: Resources/${iconName}`);
     const data = fs.readFileSync(iconPath);
-    assert.ok(data.length >= 24 && data.subarray(0, 8).equals(pngSig), `Invalid PNG magic: src/Resources/${iconName}`);
+    assert.ok(data.length >= 24 && data.subarray(0, 8).equals(pngSig), `Invalid PNG magic: Resources/${iconName}`);
     const chunkLen = data.readUInt32BE(8);
     const chunkType = data.subarray(12, 16).toString('ascii');
-    assert.ok(chunkType === 'IHDR' && chunkLen >= 13, `Missing PNG IHDR chunk: src/Resources/${iconName}`);
+    assert.ok(chunkType === 'IHDR' && chunkLen >= 13, `Missing PNG IHDR chunk: Resources/${iconName}`);
     const width = data.readUInt32BE(16);
     const height = data.readUInt32BE(20);
     assert.deepEqual([width, height], expectedDim, `${iconName}: expected ${expectedDim.join('x')}, got ${width}x${height}`);
@@ -307,46 +302,37 @@ function assertAppIconsValid(): void {
 }
 
 function assertProtocolAlignment(): void {
-  for (const expectedDir of ['imessage', 'springboard', 'daemon', 'bulletin', 'Resources']) {
+  for (const expectedDir of ['imessage', 'daemon', 'richtext']) {
     const full = path.join(SRC_DIR, expectedDir);
     assert.ok(fs.existsSync(full) && fs.statSync(full).isDirectory(), `Missing expected src/${expectedDir}/ directory`);
   }
 
   const msgH = readText('src/imessage/message_core.h');
-  const msgM = readText('src/imessage/MessageHook.m');
-  const bbM = readText('src/bulletin/IMBridgeBulletinDataProvider.m');
-  const tweakM = readText('src/springboard/Tweak.m');
-  const bbMk = readText('src/bulletin/Makefile');
-
-  assert.ok(msgH.includes('com.local.imbridge'));
-  assert.ok(tweakM.includes('com.local.imbridge'));
-  assert.ok(tweakM.includes('/usr/local/bin/imbridged'));
-  assert.ok(bbM.includes('com.local.imbridge.bulletin'));
-  assert.ok(tweakM.includes('com.local.imbridge.bulletin'));
-  assert.ok(bbM.includes('IMBridgeBulletinDataProvider'));
-  assert.ok(tweakM.includes('IMBridgeBulletinDataProvider'));
-
-  for (const darwinName of [
-    'com.local.imbridge.toggle',
-    'com.local.imbridge.start',
-    'com.local.imbridge.stop'
-  ]) {
-    assert.ok(msgM.includes(darwinName), `Missing ${darwinName} in MessageHook.m`);
-    assert.ok(tweakM.includes(darwinName), `Missing ${darwinName} in Tweak.m`);
+  for (const removed of ["bulletin","springboard"]) assert.ok(!fs.existsSync(path.join(SRC_DIR, removed)));
+  for (const removedFile of ['src/imessage/richtext_core.h', 'src/imessage/richtext_core.c']) {
+    assert.ok(!fs.existsSync(path.join(REPO_ROOT, removedFile)), `Legacy parser must be removed: ${removedFile}`);
   }
+  const msgM = readText('src/imessage/MessageHook.m');
+  const app = readText('src/main.m');
+  const icon = readText('src/imessage/IconHook.m');
+  const typing = readText('src/imessage/TypingIndicator.m');
+  const daemon = readText('src/daemon/main.m');
+  const textKitHooks = readText('src/richtext/AirTextKitHooks.m');
+  const richRenderer = readText('src/richtext/AirRichTextRenderer.m');
+  const mathAttach = readText('src/richtext/AirMathAttachment.m');
 
-  assert.ok(bbM.includes('com.local.imbridge.notify'));
-  assert.ok(tweakM.includes('com.local.imbridge.notify'));
-  assert.ok(bbM.includes('com.local.imbridge.bbplugin'));
-  assert.ok(tweakM.includes('com.local.imbridge.bbplugin'));
+  assert.doesNotMatch(app + icon, /UIApplicationMain|AudioServicesPlaySystemSound|UIWindow|SBBanner/);
+  assert.match(app, /notify_post\(APP_NOTIFY_PREFIX "\.toggle"/);
+  assert.ok(icon.includes('APP_BUNDLE_ID') && icon.includes('reloadIconImagePurgingImageCache:'));
+  assert.ok(icon.includes('Icon-On-76@2x.png') && icon.includes('iconTapped:'));
+  for (const source of [icon,daemon,msgM]) assert.ok(source.includes('APP_NOTIFY_PREFIX ".state"'));
+  assert.ok(daemon.includes('APP_NOTIFY_PREFIX ".toggle"'));
+  assert.ok(msgH.includes('APP_BUNDLE_ID'));
+  assert.doesNotMatch(typing + msgM, /SendUplinkAsync|setLocalUserIsTyping|_appendChatItem:/);
+  for (const api of ['CKTypingIndicatorLayer','CKTranscriptTypingIndicatorCell','startPulseAnimation',
+    '_handleTypingIndicationMessage:', 'setIncomingTypingMessage:', 'sendMessage:onService:newComposition:'])
+    assert.ok(typing.includes(api), api);
 
-  assert.ok(msgH.includes('8788') && tweakM.includes('8788'));
-  assert.ok(msgH.includes('8789'));
-  assert.ok(
-    msgH.includes('IMB_DEFAULT_BRIDGE_HANDLE') &&
-      msgH.includes('"imbridge@air"') &&
-      (msgM.includes('"imbridge@air"') || msgM.includes('IMB_DEFAULT_BRIDGE_HANDLE'))
-  );
   assert.ok(msgM.includes('FZMessage'));
   assert.ok(msgM.includes('didSendMessage:forChat:style:'));
   assert.ok(msgM.includes('didReceiveMessage:forChat:style:'));
@@ -362,58 +348,105 @@ function assertProtocolAlignment(): void {
   assert.ok(msgM.includes('isAccountActive:'));
   assert.ok(msgM.includes('processMessageForSending:toChat:style:completionBlock:'));
 
-  for (const iconName of [
-    'Icon-76@2x.png',
-    'Icon-76.png',
-    'Icon-60@2x.png',
-    'Icon-On-76@2x.png',
-    'Icon-On-76.png',
-    'Icon-On-60@2x.png'
-  ]) {
-    assert.ok(tweakM.includes(iconName), `Missing icon filename ${iconName} in Tweak.m`);
+  assert.ok(msgM.includes('../richtext/AirRichTextRenderer.h'));
+  assert.ok(msgM.includes('../richtext/AirTextKitHooks.h'));
+  assert.ok(!msgM.includes('richtext' + '_core.h'));
+  assert.ok(textKitHooks.includes('CKTextBalloonView'));
+  assert.ok(textKitHooks.includes('CKBalloonTextView'));
+  assert.ok(textKitHooks.includes('CKTextMessagePart'));
+  assert.ok(textKitHooks.includes('air_richtext_adjust_top_alignment_inset'));
+  assert.ok(textKitHooks.includes('AirClearBalloonLayoutManagerState'));
+  assert.ok(!textKitHooks.includes('messageForBalloonView:'), 'AirTextKitHooks.m must never call unsafe messageForBalloonView:');
+  assert.ok(textKitHooks.includes('clipsToBounds = NO'), 'AirTextKitHooks.m must disable clipsToBounds on rendered richtext balloon text views');
+  assert.ok(textKitHooks.includes('contentOffset = CGPointZero'), 'AirTextKitHooks.m must reset non-scrolling contentOffset');
+  assert.ok(richRenderer.includes('AirRichTextIsProtectedConfigAccount'));
+  const mathDrawing = readText('src/richtext/AirMathDrawing.m');
+  assert.ok(mathDrawing.includes('air_math_drawing_should_allow_layout_manager'));
+  assert.ok(mathDrawing.includes('air_math_drawing_should_render_glyph'));
+  assert.ok(mathDrawing.includes('air_math_compute_clamped_baseline_y'));
+  assert.ok(mathDrawing.includes('lineFragmentUsedRectForGlyphAtIndex:'));
+  assert.ok(mathDrawing.includes('[NSThread isMainThread]'));
+  assert.ok(mathDrawing.includes('rangeOfString:@"\\uFFFC"'));
+  assert.ok(mathDrawing.includes('AirMathDrawingClearLayoutManagerState'));
+  const mtListDisplay = readText('vendor/iosMath/render/MTMathListDisplay.m');
+  assert.match(mtListDisplay, /-\s*\(\s*void\s*\)\s*dealloc[\s\S]*?if\s*\(\s*_line\s*\)\s*\{\s*CFRelease\(_line\);\s*_line\s*=\s*NULL;/);
+  assert.ok(typing.includes('ReleaseMessage(NO)') && typing.includes('controller.view.window'));
+  assert.match(mathAttach, /-\s*\(\s*UIImage\s*\*\s*\)\s*imageForBounds:[\s\S]*?return\s+nil\s*;/);
+
+  const requiredRichTextFiles = [
+    'src/richtext/AirRichTextTypes.h',
+    'src/richtext/air_markdown_core.h',
+    'src/richtext/air_markdown_core.c',
+    'src/richtext/air_math_layout_core.h',
+    'src/richtext/air_math_layout_core.c',
+    'src/richtext/AirMarkdownParser.h',
+    'src/richtext/AirMarkdownParser.m',
+    'src/richtext/AirMathRenderer.h',
+    'src/richtext/AirMathRenderer.m',
+    'src/richtext/AirMathAttachment.h',
+    'src/richtext/AirMathAttachment.m',
+    'src/richtext/AirMathDrawing.h',
+    'src/richtext/AirMathDrawing.m',
+    'src/richtext/AirRichTextCache.h',
+    'src/richtext/AirRichTextCache.m',
+    'src/richtext/AirTextKitHooks.h',
+    'src/richtext/AirTextKitHooks.m',
+    'src/richtext/AirRichTextRenderer.h',
+    'src/richtext/AirRichTextRenderer.m'
+  ];
+  for (const rel of requiredRichTextFiles) {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `Missing required richtext module: ${rel}`);
   }
 
-  assert.ok(bbMk.includes('/System/Library/BulletinBoardPlugins'));
-  assert.ok(bbMk.includes('Info.plist'));
-  assert.ok(bbMk.includes('IMBridgeBulletin'));
+  const requiredVendorFiles = [
+    'vendor/md4c/SOURCE.md',
+    'vendor/md4c/LICENSE',
+    'vendor/md4c/md4c.h',
+    'vendor/md4c/md4c.c',
+    'vendor/md4c/entity.h',
+    'vendor/md4c/entity.c',
+    'vendor/iosMath/SOURCE.md',
+    'vendor/iosMath/LICENSE',
+    'vendor/iosMath/fonts/latinmodern-math.otf',
+    'vendor/iosMath/fonts/latinmodern-math.plist',
+    'vendor/iosMath/lib/MTMathListBuilder.m',
+    'vendor/iosMath/render/internal/MTTypesetter.m'
+  ];
+  for (const rel of requiredVendorFiles) {
+    assert.ok(fs.existsSync(path.join(REPO_ROOT, rel)), `Missing required vendor file: ${rel}`);
+  }
+  for (const forbiddenVendorDir of ['vendor/iosMath/iosMathTests', 'vendor/iosMath/MathExamples', 'vendor/md4c/test']) {
+    assert.ok(!fs.existsSync(path.join(REPO_ROOT, forbiddenVendorDir)), `Forbidden demo/test dir in vendor/: ${forbiddenVendorDir}`);
+  }
 
-  assert.ok(msgM.includes('richtext_core.h'));
-  assert.ok(msgM.includes('CKTextBalloonView'));
-  assert.ok(msgM.includes('CKBalloonTextView'));
   assert.ok(msgM.includes('signed char *error'), 'CKConversation canSendWithError: must use signed char *error, never id *');
   assert.ok(!msgM.includes(', id *err'), 'MessageHook.m must not use bare id * under ARC for NSError** out params');
+
+  const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const forbiddenMathRender = /\b(Carbon\.framework|UIGraphicsBeginImageContext|UIGraphicsBeginImageContextWithOptions|UIGraphicsGetImageFromCurrentImageContext|CGBitmapContextCreate|UIWebView|WKWebView|MTMathUILabel)\b|<Carbon\//;
+  const oldParserPat = new RegExp('richtext' + '_core\\.[ch]');
+
   for (const srcFile of walkFiles(SRC_DIR, new Set())) {
     const srcContent = fs.readFileSync(srcFile, 'utf8');
     assert.ok(!srcContent.includes('object_setIvar'), `Forbidden unsafe object_setIvar in ${srcFile}`);
     assert.ok(!srcContent.includes('banner' + '.plist'), `Deprecated banner.plist reference must not appear in ${srcFile}`);
+    assert.ok(!srcContent.includes(', id *err'), `Forbidden bare id * under ARC in ${srcFile}`);
+    assert.ok(!oldParserPat.test(srcContent), `Legacy parser reference must not appear in ${srcFile}`);
+    if (srcFile.includes(`${path.sep}richtext${path.sep}`) || srcFile.endsWith(`${path.sep}MessageHook.m`)) {
+      const codeOnly = stripComments(srcContent);
+      const m = forbiddenMathRender.exec(codeOnly);
+      assert.ok(m === null, `Forbidden Carbon/bitmap/WebView token "${m?.[0]}" in ${srcFile}`);
+      if (srcFile.includes(`${path.sep}richtext${path.sep}`)) {
+        const noSig = codeOnly.replace(/-\s*\(\s*(?:nullable\s+)?UIImage\s*\*\s*\)\s*imageForBounds\s*:/g, '');
+        assert.ok(!/\bUIImage\b/.test(noSig), `Forbidden UIImage usage in pure-vector ${srcFile}`);
+      }
+    }
   }
 
-  assert.ok(tweakM.includes('SBBannerController'));
-  assert.ok(tweakM.includes('SBBannerContextView'));
-  assert.ok(tweakM.includes('SBDefaultBannerTextView'));
-  assert.ok(tweakM.includes('SBDefaultBannerView'));
-  assert.ok(tweakM.includes('allowsUninstall'));
-  assert.ok(tweakM.includes('SBLeafIcon'));
-  assert.ok(tweakM.includes('SBApplication'));
-  assert.ok(tweakM.includes('iconAllowsUninstall:'));
-  assert.ok(tweakM.includes('SBIconView'));
-  assert.ok(tweakM.includes('_updateCloseBoxAnimated:'));
-  assert.ok(tweakM.includes('SBAlertItemsController'));
-  assert.ok(tweakM.includes('imb_should_suppress_imessage_alert'));
-  assert.ok(tweakM.includes('banner.json'));
-  assert.ok(tweakM.includes('NSJSONSerialization'));
-  assert.ok(tweakM.includes('imb_banner_store_resolve'));
-  assert.ok(tweakM.includes('top_offset_ratio'));
-  assert.ok(tweakM.includes('imb_banner_compute_centered_text_rect'));
-  assert.ok(tweakM.includes('seedBulletin'));
-  assert.ok(tweakM.includes('SBBannerContainerView'));
-  assert.ok(tweakM.includes('SBBannerContainerViewController'));
-  assert.ok(tweakM.includes('UIKeyboardWillShowNotification'));
-  assert.ok(tweakM.includes('UIKeyboardWillHideNotification'));
-  assert.ok(tweakM.includes('self.bounds') || tweakM.includes('container.bounds'));
-
-  /* Ensure deprecated virtual handles are completely removed */
+  /* Ensure deprecated virtual handles and old brand names are completely removed */
   const bannedHandles = ['-' + 'banner', 'bot' + '@local'];
+  const oldBrandA = 'IM' + 'Bridge';
+  const oldBrandB = 'IM ' + 'Bridge';
   const scanDirs = [
     SRC_DIR,
     path.join(REPO_ROOT, 'tests'),
@@ -422,10 +455,12 @@ function assertProtocolAlignment(): void {
   ];
   for (const dir of scanDirs) {
     for (const fpath of walkFiles(dir, new Set())) {
-      const lower = fs.readFileSync(fpath, 'utf8').toLowerCase();
+      const raw = fs.readFileSync(fpath, 'utf8');
+      const lower = raw.toLowerCase();
       for (const banned of bannedHandles) {
         assert.ok(!lower.includes(banned), `Deprecated handle "${banned}" must not appear in ${fpath}`);
       }
+      assert.ok(!raw.includes(oldBrandA) && !raw.includes(oldBrandB), `Legacy brand name must not appear in ${fpath}`);
     }
   }
 }
